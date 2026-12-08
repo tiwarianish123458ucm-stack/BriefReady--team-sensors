@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BriefReady — Project Brief Review &amp; Scope Clarifier</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand">
+        <h1>BriefReady</h1>
+        <span class="subtitle">Project Brief Review &amp; Scope Clarifier</span>
+      </div>
+      <nav class="tab-bar" aria-label="Workspace modules">
+        <button type="button" class="tab-btn active" data-tab="brief">Brief</button>
+        <button type="button" class="tab-btn" data-tab="cost" title="Coming in Stage 2">Cost &amp; Bargain <span class="badge-soon">Soon</span></button>
+        <button type="button" class="tab-btn" data-tab="calendar" title="Coming in Stage 2">Work Calendar <span class="badge-soon">Soon</span></button>
+      </nav>
+    </div>
+
+    <div class="header-actions">
+      <div class="sample-select-wrap">
+        <label for="sampleSelect" class="sr-only">Load Sample Request</label>
+        <select id="sampleSelect" class="select-input">
+          <option value="">Load Sample Request…</option>
+          <option value="vague">Preset 1: Vague (Bakery)</option>
+          <option value="partial">Preset 2: Partial (Portfolio)</option>
+          <option value="scopeTrap">Preset 3: Scope Trap (Zomato-like)</option>
+        </select>
+      </div>
+      <button type="button" id="apiSettingsBtn" class="btn btn-secondary">API Settings</button>
+      <button type="button" id="resetBtn" class="btn btn-secondary">Reset / New Brief</button>
+    </div>
+  </header>
+
+  <main id="briefTab" class="workspace-grid">
+    <!-- Left Column: Client Request Intake -->
+    <section class="column column-left" aria-label="Client Request Intake">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Client Request Intake</h2>
+          <span class="meta-hint">Paste raw email, WhatsApp, or DM</span>
+        </div>
+        <div class="panel-body">
+          <label for="rawRequestInput" class="sr-only">Client message</label>
+          <textarea
+            id="rawRequestInput"
+            class="request-textarea"
+            rows="8"
+            placeholder="Paste the client's raw project request here..."
+          ></textarea>
+          <div class="intake-actions">
+            <button type="button" id="analyzeBtn" class="btn btn-primary">
+              Analyze Request
+            </button>
+            <span id="parserModeBadge" class="mode-badge">Offline Deterministic Parser</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pinned Verbatim Quote Card -->
+      <div id="verbatimCard" class="panel verbatim-card hidden" aria-live="polite">
+        <div class="panel-header">
+          <h3>Original Request (Verbatim Quote)</h3>
+          <span class="badge badge-neutral">Pinned Source</span>
+        </div>
+        <div class="panel-body">
+          <blockquote id="verbatimQuoteText" class="verbatim-quote"></blockquote>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Structured Brief Output -->
+    <section class="column column-right" aria-label="Structured Brief Output">
+      <!-- Empty / Locked State -->
+      <div id="emptyState" class="panel empty-state">
+        <div class="empty-state-inner">
+          <div class="empty-icon" aria-hidden="true">BR</div>
+          <h2>No Brief Analyzed Yet</h2>
+          <p>
+            Paste a client message on the left or choose a sample preset above, then click
+            <strong>Analyze Request</strong>.
+          </p>
+          <p class="empty-rule">
+            <strong>Core Rule:</strong> BriefReady never invents unstated assumptions. Anything not explicitly stated is marked <em>To be confirmed</em>.
+          </p>
+        </div>
+      </div>
+
+      <!-- Populated Brief Output -->
+      <div id="briefOutput" class="brief-output hidden">
+        <!-- Top Action Bar -->
+        <div class="panel action-bar">
+          <div class="readiness-wrap">
+            <span id="readinessPill" class="readiness-pill">0% Ready</span>
+          </div>
+          <button type="button" id="copyFullBriefBtn" class="btn btn-primary btn-sm">
+            Copy Full Brief
+          </button>
+        </div>
+
+        <!-- Section A: Confirmed Requirements -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3>A. Confirmed Requirements</h3>
+            <span class="badge badge-confirmed">Explicit Facts Only</span>
+          </div>
+          <div class="panel-body">
+            <ul id="confirmedList" class="item-list"></ul>
+          </div>
+        </div>
+
+        <!-- Section B: Unclear Wording & Vague Terms -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3>B. Unclear Wording &amp; Vague Terms</h3>
+            <span class="badge badge-warning">Needs Clarification</span>
+          </div>
+          <div class="panel-body">
+            <ul id="unclearList" class="item-list"></ul>
+          </div>
+        </div>
+
+        <!-- Section C: Missing Decisions (To Be Confirmed) -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3>C. Missing Decisions</h3>
+            <span class="badge badge-missing">To Be Confirmed</span>
+          </div>
+          <div class="panel-body">
+            <ul id="missingList" class="item-list"></ul>
+          </div>
+        </div>
+
+        <!-- Section D: Editable Draft Brief & Deliverables Checklist -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3>D. Editable Draft Brief &amp; Deliverables Checklist</h3>
+            <span class="meta-hint">Click any field to edit inline</span>
+          </div>
+          <div class="panel-body">
+            <div class="draft-fields" id="draftFields"></div>
+            <div class="checklist-section">
+              <h4>Deliverables Checklist</h4>
+              <ul id="deliverablesList" class="checklist"></ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section E: Prioritized Client Questions -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3>E. Prioritized Client Questions</h3>
+            <button type="button" id="copyQuestionsBtn" class="btn btn-secondary btn-sm">
+              Copy Questions for Client
+            </button>
+          </div>
+          <div class="panel-body">
+            <ol id="questionsList" class="questions-list"></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Stage 2 Placeholder Tab Panels -->
+  <section id="costTab" class="placeholder-tab hidden">
+    <div class="panel empty-state">
+      <div class="empty-state-inner">
+        <h2>Cost &amp; Bargain (Stage 2)</h2>
+        <p>This module will plug directly into <code>briefState</code> to estimate effort, pricing tiers, and scope trade-offs.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="calendarTab" class="placeholder-tab hidden">
+    <div class="panel empty-state">
+      <div class="empty-state-inner">
+        <h2>Work Calendar (Stage 2)</h2>
+        <p>This module will plug directly into <code>briefState</code> to map confirmed deliverables onto realistic milestones.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- API Settings Modal -->
+  <div id="apiModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="apiModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="apiModalTitle">API Settings (Optional)</h3>
+        <button type="button" id="closeModalBtn" class="btn-icon" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          BriefReady works 100% offline using its built-in deterministic parser. Optionally, enter a Gemini API key (<code>gemini-2.5-flash</code>) to use AI-assisted extraction with strict JSON schema grounding.
+        </p>
+        <label for="geminiKeyInput" class="field-label">Gemini API Key</label>
+        <input
+          type="password"
+          id="geminiKeyInput"
+          class="text-input"
+          placeholder="AIza..."
+          autocomplete="off"
+        />
+        <p class="modal-note">Stored locally in your browser's <code>localStorage</code>. Never sent anywhere except Google's Gemini API.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="clearKeyBtn" class="btn btn-secondary">Clear Key</button>
+        <button type="button" id="saveKeyBtn" class="btn btn-primary">Save Key</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="js/state.js"></script>
+  <script src="js/parser.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

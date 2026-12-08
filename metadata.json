@@ -1,0 +1,8 @@
+{
+  "name": "BriefReady",
+  "description": "Project Brief Review, Scope Clarifier, Urgency Alert, Cost & Bargain Estimator, and Freelancer Work Calendar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

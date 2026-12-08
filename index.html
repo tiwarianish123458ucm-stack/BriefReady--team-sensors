@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BriefReady — Project Brief Review &amp; Scope Clarifier</title>
+    <meta
+      name="description"
+      content="Project Brief Review, Scope Clarifier, Urgency Alert, Cost &amp; Bargain Estimator, and Freelancer Work Calendar."
+    />
+    <meta property="og:title" content="BriefReady — Project Brief Review &amp; Scope Clarifier" />
+    <meta
+      property="og:description"
+      content="Project Brief Review, Scope Clarifier, Urgency Alert, Cost &amp; Bargain Estimator, and Freelancer Work Calendar."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Google Antigravity-Style Ink-Black Background Particle Field (strictly behind content) -->
+    <canvas id="particleCanvas" class="particle-canvas" aria-hidden="true"></canvas>
+
+    <!-- Sticky Top Navigation Bar -->
+    <header class="top-nav">
+      <div class="top-nav-inner">
+        <button type="button" id="brandHomeBtn" class="wordmark" aria-label="BriefReady Home">
+          BriefReady
+        </button>
+
+        <nav id="topTabBar" class="top-tabs" aria-label="Primary navigation">
+          <button type="button" class="top-tab-btn active" data-tab="brief">
+            Brief Review
+          </button>
+          <button type="button" class="top-tab-btn" data-tab="cost">
+            Cost Estimate
+          </button>
+          <button type="button" class="top-tab-btn" data-tab="calendar">
+            Work Calendar
+            <span id="calTabDot" class="tab-dot hidden" title="Deadline conflict or overdue deadline detected"></span>
+          </button>
+          <span id="topTabIndicator" class="top-tab-indicator" aria-hidden="true"></span>
+        </nav>
+
+        <div class="top-nav-right">
+          <button
+            type="button"
+            id="newBriefBtn"
+            class="btn-new-brief"
+            title="Start a fresh brief and clear current session"
+          >
+            New Brief
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace Shell -->
+    <div class="page-shell">
+      <!-- Tab 1: Brief Review -->
+      <section id="briefView" aria-label="Brief Review">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Brief Review</h1>
+            <p class="page-subtitle">
+              Turn messy client messages into grounded facts, clear scope boundaries, and sharp follow-up questions.
+            </p>
+          </div>
+        </div>
+
+        <!-- Top Input Card -->
+        <div class="card card-pad">
+          <div class="intake-label-row">
+            <label for="rawRequestInput" class="intake-label">Paste the client's message</label>
+            <select
+              id="sampleSelect"
+              class="select-input"
+              aria-label="Load a sample client request"
+            >
+              <option value="">Load sample preset…</option>
+              <option value="vague">Vague Client (Bakery · ASAP)</option>
+              <option value="partial">Urgent Deadline (Portfolio · Dec 20)</option>
+              <option value="scopeTrap">Scope Trap (Zomato-like · next Friday)</option>
+            </select>
+          </div>
+
+          <textarea
+            id="rawRequestInput"
+            class="intake-textarea"
+            rows="5"
+            placeholder="Paste an email, WhatsApp message, or DM from your client…"
+          ></textarea>
+
+          <div class="intake-footer intake-footer-end">
+            <div class="intake-controls">
+              <button
+                type="button"
+                id="analyzeBtn"
+                class="btn btn-primary"
+                title="Analyze offline with strict anti-hallucination rules"
+              >
+                Review request
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Friendly Empty State -->
+        <div id="briefEmptyState" class="empty-welcome card card-pad">
+          <div style="font-size: 0.92rem; font-weight: 700; color: var(--ink);">
+            Try a sample or paste your own request above
+          </div>
+          <div class="sample-quick-row">
+            <button type="button" class="sample-chip" data-sample="vague">
+              Try Vague Client
+            </button>
+            <button type="button" class="sample-chip" data-sample="partial">
+              Try Urgent Deadline
+            </button>
+            <button type="button" class="sample-chip" data-sample="scopeTrap">
+              Try Scope Trap
+            </button>
+          </div>
+
+          <div class="welcome-grid">
+            <div class="welcome-mini-card">
+              <div class="welcome-mini-num">01 · Grounded Review</div>
+              <div class="welcome-mini-title">Highlights &amp; status cards</div>
+              <p>
+                Every confirmed fact is highlighted in green with an exact verbatim quote. Vague terms are flagged in amber; unstated details stay marked <em>To be confirmed</em>.
+              </p>
+            </div>
+            <div class="welcome-mini-card">
+              <div class="welcome-mini-num">02 · Cost Estimate</div>
+              <div class="welcome-mini-title">Rate cards &amp; bargain mode</div>
+              <p>
+                Switch between Student, Freelancer, and Agency hourly rates, toggle preset tiers, and evaluate target-budget trade-offs.
+              </p>
+            </div>
+            <div class="welcome-mini-card">
+              <div class="welcome-mini-num">03 · Work Calendar</div>
+              <div class="welcome-mini-title">Auto-pinned deadlines</div>
+              <p>
+                Dates like &ldquo;Dec 20&rdquo; or &ldquo;next Friday&rdquo; are pinned automatically to the calendar and checked against your milestones for conflicts.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Side-by-Side Results Grid -->
+        <div id="briefResultsGrid" class="results-grid hidden"></div>
+      </section>
+
+      <!-- Tab 2: Cost Estimate -->
+      <section id="costView" class="hidden" aria-label="Cost Estimate">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Cost Estimate</h1>
+            <p class="page-subtitle">
+              Compare fixed packages or switch to hourly pricing with editable rates and client budget matching.
+            </p>
+          </div>
+        </div>
+        <div id="costContent"></div>
+      </section>
+
+      <!-- Tab 3: Work Calendar -->
+      <section id="calendarView" class="hidden" aria-label="Freelancer Work Calendar">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Freelancer Work Calendar</h1>
+            <p class="page-subtitle">
+              Map deliverables and client check-ins against your deadline to spot schedule conflicts early.
+            </p>
+            <div id="calendarMetaBadges" class="cal-meta-badges"></div>
+          </div>
+          <button
+            type="button"
+            id="importDeliverablesBtn"
+            class="btn btn-primary"
+            title="Import unscheduled deliverables from your reviewed brief onto the calendar"
+          >
+            Import Deliverables from Brief
+          </button>
+        </div>
+        <div id="calendarContent"></div>
+      </section>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Plain static scripts (no type="module") — works directly via file:// -->
+    <script src="js/state.js"></script>
+    <script src="js/calendar.js"></script>
+    <script src="js/parser.js"></script>
+    <script src="js/urgency.js"></script>
+    <script src="js/estimator.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+/* Cream palette: re-tints white and the stone grays across the whole site */
+@theme {
+  --color-white: #fffdf8;
+  --color-stone-50: #f7f1e5;
+  --color-stone-100: #f0e8d8;
+  --color-stone-200: #e7dcc7;
+  --color-stone-300: #d8c9ae;
+  --color-stone-400: #b3a58d;
+  --color-stone-500: #8a7d68;
+  --color-stone-600: #6b604f;
+  --color-stone-700: #4f4639;
+  --color-stone-800: #38312a;
+  --color-stone-900: #2a241d;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  background: #f9f3e7;
+  color: #2a241d;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+/* One shared look for every box */
+.card {
+  background: var(--color-white);
+  border: 1px solid var(--color-stone-200);
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px rgba(90, 70, 40, 0.05), 0 6px 20px rgba(90, 70, 40, 0.06);
+}
+
+/* Smooth interactions */
+button,
+input,
+select,
+textarea {
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease;
+}
+button {
+  cursor: pointer;
+}
+input:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(120, 90, 50, 0.15);
+}
