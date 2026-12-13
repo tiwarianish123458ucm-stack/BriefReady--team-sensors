@@ -6,6 +6,9 @@
   var Parser = global.BriefParser;
   var Urgency = global.BriefUrgency;
   var Est = global.BriefEstimator;
+  var Diff = global.BriefDiff;
+  var Pdf = global.BriefPdf;
+  var Voice = global.BriefVoice;
 
   var ICONS = {
     alert:
@@ -62,8 +65,14 @@
     calendarView: document.getElementById("calendarView"),
     rawInput: document.getElementById("rawRequestInput"),
     sampleSelect: document.getElementById("sampleSelect"),
+    recordVoiceBtn: document.getElementById("recordVoiceBtn"),
+    uploadAudioBtn: document.getElementById("uploadAudioBtn"),
+    audioUploadInput: document.getElementById("audioUploadInput"),
+    voiceStatusBadge: document.getElementById("voiceStatusBadge"),
+    voiceInlineError: document.getElementById("voiceInlineError"),
     analyzeBtn: document.getElementById("analyzeBtn"),
     briefEmptyState: document.getElementById("briefEmptyState"),
+    threadDiffHost: document.getElementById("threadDiffHost"),
     briefResultsGrid: document.getElementById("briefResultsGrid"),
     costContent: document.getElementById("costContent"),
     calendarMetaBadges: document.getElementById("calendarMetaBadges"),
@@ -110,6 +119,32 @@
       showToast("Copy failed — please select and copy manually.");
     }
     document.body.removeChild(ta);
+  }
+
+  function handleExportSowPdf() {
+    if (!Pdf || typeof Pdf.exportSowPdf !== "function") {
+      showToast("PDF exporter unavailable.");
+      return;
+    }
+    try {
+      var filename = Pdf.exportSowPdf(State.getState());
+      showToast("Downloaded " + filename);
+    } catch (err) {
+      showToast(err && err.message ? err.message : "Could not generate SOW PDF.");
+    }
+  }
+
+  function handleDownloadInvoicePdf() {
+    if (!Pdf || typeof Pdf.exportInvoicePdf !== "function") {
+      showToast("Invoice PDF exporter unavailable.");
+      return;
+    }
+    try {
+      var filename = Pdf.exportInvoicePdf(State.getState());
+      showToast("Downloaded " + filename);
+    } catch (err) {
+      showToast(err && err.message ? err.message : "Could not generate Invoice PDF.");
+    }
   }
 
   function getDetectedDeadline(state) {
@@ -423,10 +458,450 @@
     return cards;
   }
 
+  function buildHighlightedThreadHtml(state) {
+    var thread =
+      Array.isArray(state.messageThread) && state.messageThread.length >= 2
+        ? state.messageThread
+        : null;
+    if (!thread) {
+      return buildHighlightedMessageHtml(
+        state.rawText,
+        state.confirmed,
+        state.unclear
+      );
+    }
+    return thread
+      .map(function (msg, idx) {
+        var label =
+          idx === 0
+            ? "Original Request · Starting Agreement"
+            : "Client Follow-Up #" + idx;
+        var timePart =
+          Diff && msg.timestampIso
+            ? " · " + Diff.formatMsgTimestamp(msg.timestampIso)
+            : "";
+        var msgConfirmed =
+          msg.snapshot && Array.isArray(msg.snapshot.confirmed)
+            ? msg.snapshot.confirmed.concat(state.confirmed || [])
+            : state.confirmed;
+        var msgUnclear =
+          msg.snapshot && Array.isArray(msg.snapshot.unclear)
+            ? msg.snapshot.unclear.concat(state.unclear || [])
+            : state.unclear;
+        return (
+          '<span class="msg-thread-divider">' +
+          esc(label + timePart) +
+          "</span>" +
+          buildHighlightedMessageHtml(msg.text, msgConfirmed, msgUnclear)
+        );
+      })
+      .join("");
+  }
+
+  var isFollowUpOpen = false;
+  var followUpDraftText = "";
+  var isFollowUpSubmitting = false;
+  var isFollowUpTranscribing = false;
+  var followUpVoiceErrorMsg = "";
+  var followUpVoiceBadgeText = "";
+  var followUpRecordSeconds = 0;
+
+  function renderThreadAndDiffPanel(state) {
+    if (!els.threadDiffHost) return;
+    if (!state.analyzed) {
+      els.threadDiffHost.classList.add("hidden");
+      els.threadDiffHost.innerHTML = "";
+      return;
+    }
+
+    els.threadDiffHost.classList.remove("hidden");
+
+    var thread =
+      Array.isArray(state.messageThread) && state.messageThread.length > 0
+        ? state.messageThread
+        : [
+            {
+              id: "msg_baseline",
+              index: 1,
+              role: "baseline",
+              text: state.rawText || "",
+              timestampIso: null
+            }
+          ];
+    var followUpCount = Math.max(0, thread.length - 1);
+    var diffs = Array.isArray(state.scopeDiffs) ? state.scopeDiffs : [];
+    var isRec = Boolean(followUpVoiceRecorder && followUpVoiceRecorder.isRecording());
+
+    var threadItemsHtml = thread
+      .map(function (msg, idx) {
+        var isBase = idx === 0;
+        var badgeLabel = isBase
+          ? "Original Request"
+          : "Client Follow-Up #" + idx;
+        var timeText =
+          Diff && msg.timestampIso ? Diff.formatMsgTimestamp(msg.timestampIso) : "";
+        return (
+          '<div class="thread-item' +
+          (isBase ? "" : " is-followup") +
+          '">' +
+          '<div class="thread-item-head">' +
+          '<div class="thread-item-meta">' +
+          '<span class="thread-msg-badge' +
+          (isBase ? " baseline" : "") +
+          '">' +
+          esc(badgeLabel) +
+          "</span>" +
+          (isBase
+            ? '<span class="thread-starting-tag">Starting Agreement</span>'
+            : "") +
+          (timeText
+            ? '<span class="thread-msg-time">' + esc(timeText) + "</span>"
+            : "") +
+          "</div>" +
+          (!isBase
+            ? '<button type="button" class="btn-text-danger" data-delete-thread-msg="' +
+              esc(msg.id) +
+              '">Delete</button>'
+            : "") +
+          "</div>" +
+          '<div class="thread-msg-text">' +
+          esc(msg.text) +
+          "</div>" +
+          "</div>"
+        );
+      })
+      .join("");
+
+    var recordBtnHtml = isFollowUpTranscribing
+      ? "<span>Transcribing…</span>"
+      : isRec
+        ? '<span class="voice-rec-dot" aria-hidden="true"></span><span>Stop &amp; Transcribe</span><span class="voice-rec-timer">' +
+          esc(Voice ? Voice.formatTimer(followUpRecordSeconds) : "00:00") +
+          "</span>"
+        : '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg><span>Record Voice</span>';
+
+    var uploadBtnHtml =
+      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><span>Upload Audio</span>';
+
+    var composerHtml = isFollowUpOpen
+      ? '<div class="thread-composer" id="followUpComposer">' +
+        '<div class="thread-composer-label">' +
+        '<label for="followUpInput">Client Follow-Up #' +
+        thread.length +
+        "</label>" +
+        '<span class="thread-composer-sub">Adds a new reply below without editing your Original Request</span>' +
+        "</div>" +
+        '<textarea id="followUpInput" class="intake-textarea thread-composer-textarea" rows="3" placeholder="Paste or record the client&rsquo;s follow-up reply (e.g., &ldquo;Also add 3 more pages, Stripe checkout, move deadline to Dec 18, budget ₹15,000&rdquo;)…">' +
+        esc(followUpDraftText) +
+        "</textarea>" +
+        (followUpVoiceErrorMsg
+          ? '<div id="followUpVoiceError" class="voice-inline-error" role="alert">' +
+            esc(followUpVoiceErrorMsg) +
+            "</div>"
+          : '<div id="followUpVoiceError" class="voice-inline-error hidden" role="alert"></div>') +
+        '<div class="intake-footer">' +
+        '<div class="intake-voice-toolbar">' +
+        '<button type="button" id="followUpRecordBtn" class="btn voice-btn' +
+        (isRec ? " recording" : "") +
+        '" aria-pressed="' +
+        (isRec ? "true" : "false") +
+        '"' +
+        (isFollowUpTranscribing || isFollowUpSubmitting ? " disabled" : "") +
+        ">" +
+        recordBtnHtml +
+        "</button>" +
+        '<button type="button" id="followUpUploadBtn" class="btn voice-btn"' +
+        (isRec || isFollowUpTranscribing || isFollowUpSubmitting ? " disabled" : "") +
+        ">" +
+        uploadBtnHtml +
+        "</button>" +
+        '<input type="file" id="followUpAudioInput" class="hidden" accept=".mp3,.wav,.m4a,.ogg,.webm,audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/webm" />' +
+        (followUpVoiceBadgeText
+          ? '<span id="followUpVoiceBadge" class="voice-status-badge">' +
+            esc(followUpVoiceBadgeText) +
+            "</span>"
+          : '<span id="followUpVoiceBadge" class="voice-status-badge hidden"></span>') +
+        "</div>" +
+        '<div class="intake-controls">' +
+        '<button type="button" id="cancelFollowUpBtn" class="btn btn-sm"' +
+        (isFollowUpSubmitting ? " disabled" : "") +
+        ">Cancel</button>" +
+        '<button type="button" id="submitFollowUpBtn" class="btn btn-primary btn-sm"' +
+        (isFollowUpSubmitting || isFollowUpTranscribing ? " disabled" : "") +
+        ">" +
+        (isFollowUpSubmitting ? "Adding…" : "Add & Re-Audit") +
+        "</button>" +
+        "</div>" +
+        "</div>" +
+        "</div>"
+      : "";
+
+    var threadCardHtml =
+      '<section class="card" aria-label="Client message thread">' +
+      '<div class="card-header">' +
+      "<div>" +
+      '<h2 class="card-title">Client Message Thread</h2>' +
+      '<p class="card-subtitle">' +
+      (followUpCount === 0
+        ? "Starting agreement locked · Add client follow-ups to track scope changes."
+        : "Original Request + " +
+          followUpCount +
+          (followUpCount === 1 ? " client follow-up" : " client follow-ups")) +
+      "</p>" +
+      "</div>" +
+      '<div class="thread-header-actions">' +
+      (followUpCount > 0
+        ? '<button type="button" id="resetBaselineBtn" class="btn btn-sm" title="Revert to original request">Clear Follow-Ups</button>'
+        : "") +
+      '<button type="button" id="toggleFollowUpBtn" class="btn btn-sm ' +
+      (isFollowUpOpen ? "" : "btn-primary") +
+      '">' +
+      (isFollowUpOpen ? "Close Reply Box" : "+ Append Follow-Up Message") +
+      "</button>" +
+      "</div>" +
+      "</div>" +
+      composerHtml +
+      '<div class="thread-list">' +
+      threadItemsHtml +
+      "</div>" +
+      "</section>";
+
+    var diffCardHtml = "";
+    if (thread.length >= 2) {
+      var diffBodyHtml =
+        diffs.length === 0
+          ? '<p class="privacy-note" style="padding:4px 0;">No scope, page count, maintenance, timeline, or budget changes detected between Original Request and Latest Client Messages.</p>'
+          : '<div class="diff-list">' +
+            diffs
+              .map(function (d) {
+                var followUpNum = Math.max(
+                  1,
+                  (d.messageIndex || thread.length) - 1
+                );
+                return (
+                  '<div class="diff-row type-' +
+                  esc(d.tagType || "scope_update") +
+                  '">' +
+                  '<div class="diff-row-top">' +
+                  '<span class="diff-tag ' +
+                  esc(d.tagType || "scope_update") +
+                  '">' +
+                  esc(d.tagLabel) +
+                  "</span>" +
+                  '<span class="diff-area-label">' +
+                  esc(d.area) +
+                  "</span>" +
+                  "</div>" +
+                  '<div class="diff-summary">' +
+                  esc(d.summary) +
+                  "</div>" +
+                  '<div class="diff-compare">' +
+                  '<span>Original Request:</span> <span class="diff-compare-pill">' +
+                  esc(d.baselineValue) +
+                  "</span>" +
+                  "<span>&rarr; Latest:</span> <span class=\"diff-compare-pill\">" +
+                  esc(d.latestValue) +
+                  "</span>" +
+                  "</div>" +
+                  (d.quote
+                    ? '<div class="diff-quote">Client Follow-Up #' +
+                      esc(followUpNum) +
+                      ' quote: <code>&ldquo;' +
+                      esc(d.quote) +
+                      "&rdquo;</code></div>"
+                    : "") +
+                  "</div>"
+                );
+              })
+              .join("") +
+            "</div>";
+
+      diffCardHtml =
+        '<section class="card diff-log-card" aria-label="Scope-Creep Diff Log">' +
+        '<div class="card-header diff-log-header">' +
+        "<div>" +
+        '<h2 class="card-title">Scope-Creep Diff Log</h2>' +
+        '<p class="card-subtitle">Comparing Original Request vs. Latest Client Messages</p>' +
+        "</div>" +
+        '<span class="diff-count-badge">' +
+        diffs.length +
+        (diffs.length === 1 ? " change detected" : " changes detected") +
+        "</span>" +
+        "</div>" +
+        '<div class="card-pad">' +
+        diffBodyHtml +
+        "</div>" +
+        "</section>";
+    }
+
+    els.threadDiffHost.innerHTML =
+      '<div class="thread-diff-stack">' +
+      threadCardHtml +
+      diffCardHtml +
+      "</div>";
+
+    // Wire thread & follow-up controls
+    var toggleBtn = document.getElementById("toggleFollowUpBtn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", function () {
+        isFollowUpOpen = !isFollowUpOpen;
+        renderThreadAndDiffPanel(State.getState());
+        if (isFollowUpOpen) {
+          var composerEl = document.getElementById("followUpComposer");
+          if (composerEl && typeof composerEl.scrollIntoView === "function") {
+            composerEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+          var fuInp = document.getElementById("followUpInput");
+          if (fuInp) fuInp.focus();
+        }
+      });
+    }
+
+    var resetBaseBtn = document.getElementById("resetBaselineBtn");
+    if (resetBaseBtn) {
+      resetBaseBtn.addEventListener("click", resetThreadToBaseline);
+    }
+
+    els.threadDiffHost
+      .querySelectorAll("[data-delete-thread-msg]")
+      .forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          deleteThreadFollowUp(btn.getAttribute("data-delete-thread-msg"));
+        });
+      });
+
+    var fuInput = document.getElementById("followUpInput");
+    if (fuInput) {
+      fuInput.addEventListener("input", function () {
+        followUpDraftText = fuInput.value;
+      });
+      fuInput.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          if (!isFollowUpSubmitting) {
+            appendFollowUpMessage(fuInput.value);
+          }
+        }
+      });
+    }
+
+    var cancelFuBtn = document.getElementById("cancelFollowUpBtn");
+    if (cancelFuBtn) {
+      cancelFuBtn.addEventListener("click", function () {
+        if (followUpVoiceRecorder && followUpVoiceRecorder.isRecording()) {
+          followUpVoiceRecorder.cancel();
+        }
+        isFollowUpOpen = false;
+        followUpDraftText = "";
+        followUpVoiceErrorMsg = "";
+        followUpVoiceBadgeText = "";
+        renderThreadAndDiffPanel(State.getState());
+      });
+    }
+
+    var submitFuBtn = document.getElementById("submitFollowUpBtn");
+    if (submitFuBtn) {
+      submitFuBtn.addEventListener("click", function () {
+        var inp = document.getElementById("followUpInput");
+        appendFollowUpMessage(inp ? inp.value : followUpDraftText);
+      });
+    }
+
+    var fuRecBtn = document.getElementById("followUpRecordBtn");
+    if (fuRecBtn && followUpVoiceRecorder) {
+      fuRecBtn.addEventListener("click", function () {
+        if (isFollowUpTranscribing || isFollowUpSubmitting) return;
+        followUpVoiceErrorMsg = "";
+
+        if (!followUpVoiceRecorder.isRecording()) {
+          if (voiceRecorder && voiceRecorder.isRecording()) {
+            voiceRecorder.cancel();
+            resetVoiceButtons();
+          }
+          fuRecBtn.disabled = true;
+          followUpVoiceRecorder
+            .start()
+            .then(function () {
+              followUpRecordSeconds = 0;
+              renderThreadAndDiffPanel(State.getState());
+            })
+            .catch(function (err) {
+              followUpVoiceErrorMsg =
+                (err && err.message) || "Could not start recording.";
+              renderThreadAndDiffPanel(State.getState());
+            });
+        } else {
+          isFollowUpTranscribing = true;
+          renderThreadAndDiffPanel(State.getState());
+          followUpVoiceRecorder
+            .stop()
+            .then(function (result) {
+              applyFollowUpVoiceText(result);
+            })
+            .catch(function (err) {
+              followUpVoiceErrorMsg =
+                (err && err.message) || "Could not transcribe recording.";
+            })
+            .finally(function () {
+              isFollowUpTranscribing = false;
+              renderThreadAndDiffPanel(State.getState());
+            });
+        }
+      });
+    }
+
+    var fuUpBtn = document.getElementById("followUpUploadBtn");
+    var fuUpInp = document.getElementById("followUpAudioInput");
+    if (fuUpBtn && fuUpInp && Voice) {
+      fuUpBtn.addEventListener("click", function () {
+        if (
+          isFollowUpTranscribing ||
+          isFollowUpSubmitting ||
+          (followUpVoiceRecorder && followUpVoiceRecorder.isRecording())
+        ) {
+          return;
+        }
+        followUpVoiceErrorMsg = "";
+        fuUpInp.value = "";
+        fuUpInp.click();
+      });
+
+      fuUpInp.addEventListener("change", function () {
+        var file = fuUpInp.files && fuUpInp.files[0];
+        if (!file) return;
+        var validationErr = Voice.validateAudioFile(file);
+        if (validationErr) {
+          followUpVoiceErrorMsg = validationErr;
+          renderThreadAndDiffPanel(State.getState());
+          return;
+        }
+        isFollowUpTranscribing = true;
+        renderThreadAndDiffPanel(State.getState());
+        Voice.transcribeAudioBlob(file, file.name)
+          .then(function (result) {
+            applyFollowUpVoiceText(result);
+          })
+          .catch(function (err) {
+            followUpVoiceErrorMsg =
+              (err && err.message) ||
+              "Could not transcribe the uploaded audio file.";
+          })
+          .finally(function () {
+            isFollowUpTranscribing = false;
+            renderThreadAndDiffPanel(State.getState());
+          });
+      });
+    }
+  }
+
   function renderBriefView() {
     var state = State.getState();
+    var baselineInputText =
+      Array.isArray(state.messageThread) && state.messageThread.length > 0
+        ? state.messageThread[0].text
+        : state.rawText || "";
     if (document.activeElement !== els.rawInput) {
-      els.rawInput.value = state.rawText || "";
+      els.rawInput.value = baselineInputText;
     }
     els.analyzeBtn.disabled = isAnalyzing;
     els.analyzeBtn.textContent = isAnalyzing ? "Reviewing…" : "Review request";
@@ -434,17 +909,15 @@
     if (!state.analyzed) {
       els.briefEmptyState.classList.remove("hidden");
       els.briefResultsGrid.classList.add("hidden");
+      renderThreadAndDiffPanel(state);
       return;
     }
 
     els.briefEmptyState.classList.add("hidden");
     els.briefResultsGrid.classList.remove("hidden");
+    renderThreadAndDiffPanel(state);
 
-    var highlightedHtml = buildHighlightedMessageHtml(
-      state.rawText,
-      state.confirmed,
-      state.unclear
-    );
+    var highlightedHtml = buildHighlightedThreadHtml(state);
 
     var riskClass =
       state.readinessScore >= 80
@@ -673,11 +1146,14 @@
       questionsHtml +
       "</ul>" +
       "</div>" +
-      // Bottom action buttons (ONLY Copy brief solid dark + Copy questions outlined)
+      // Bottom action buttons (Copy brief + Export SOW PDF + Copy questions)
       '<div class="right-card-actions">' +
       '<button type="button" id="copyBriefBtn" class="btn btn-primary">' +
       ICONS.copy +
       "<span>Copy brief</span></button>" +
+      '<button type="button" id="exportSowBriefBtn" class="btn btn-primary">' +
+      ICONS.download +
+      "<span>Export SOW PDF</span></button>" +
       '<button type="button" id="copyQuestionsBtn" class="btn">' +
       ICONS.copy +
       "<span>Copy questions</span></button>" +
@@ -865,20 +1341,69 @@
           .join("\n");
         copyToClipboard(text, "Client questions copied to clipboard!");
       });
+
+    var exportSowBriefBtn = document.getElementById("exportSowBriefBtn");
+    if (exportSowBriefBtn) {
+      exportSowBriefBtn.addEventListener("click", handleExportSowPdf);
+    }
   }
 
   // ---------- TAB 2: COST ESTIMATE ----------
 
+  function renderPriceStatusBadgeHtml(estimate, discountPercent) {
+    var est = estimate || {};
+    var mode = est.priceAdjustmentMode;
+    if (mode === "auto") {
+      var rawBudget = String(est.clientTargetBudget || "").replace(/[^\d.]/g, "");
+      var targetNum = rawBudget ? Math.round(parseFloat(rawBudget)) : 0;
+      if ((Number(discountPercent) || 0) > 0 && Number.isFinite(targetNum) && targetNum > 0) {
+        return (
+          '<span class="price-status-badge auto">Auto-applied to match ' +
+          esc(Est.formatINR(targetNum)) +
+          " budget</span>"
+        );
+      }
+      if (Number.isFinite(targetNum) && targetNum > 0) {
+        return (
+          '<span class="price-status-badge auto">Within ' +
+          esc(Est.formatINR(targetNum)) +
+          " budget</span>"
+        );
+      }
+      return '<span class="price-status-badge auto">Auto-applied to client budget</span>';
+    }
+    if (mode === "manual") {
+      return '<span class="price-status-badge manual">Manually adjusted</span>';
+    }
+    return "";
+  }
+
+  function nextManualAdjMode(prevEstimate) {
+    if (!prevEstimate) return "none";
+    if (
+      prevEstimate.priceAdjustmentMode === "auto" ||
+      prevEstimate.priceAdjustmentMode === "manual" ||
+      (Number(prevEstimate.discountPercent) || 0) !== 0
+    ) {
+      return "manual";
+    }
+    return "none";
+  }
+
+  function clampDiscountPct(val) {
+    var num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return Math.max(0, Math.min(100, Math.round(num * 10) / 10));
+  }
+
   function updateCostSummaryNumbers() {
     var state = State.getState();
-    var totals = Est.calculateEstimateTotals(
-      state.estimate,
-      state.missing.length
-    );
+    var estimate = state.estimate || {};
+    var totals = Est.calculateEstimateTotals(estimate, state.missing.length);
     var gapInfo = Est.analyzeBudgetGap(
-      state.estimate.clientTargetBudget,
+      estimate.clientTargetBudget,
       totals.finalTotal,
-      state.estimate.lineItems
+      estimate.lineItems
     );
 
     var summaryRowsEl = document.getElementById("costSummaryRows");
@@ -894,18 +1419,46 @@
         esc(Est.formatINR(totals.baseSubtotal)) +
         "</strong></div>" +
         (totals.discountPercent > 0
-          ? '<div class="summary-row green"><span>Bargain discount (' +
+          ? '<div class="summary-row green"><span>Discount (' +
             esc(totals.discountPercent) +
-            "%)</span><strong>-" +
+            '%) <button type="button" id="removeHourlyDiscInlineBtn" class="btn-link" style="margin-left:6px;">Remove</button></span><strong>-' +
             esc(Est.formatINR(totals.discountAmount)) +
             "</strong></div>"
           : "") +
         '<div class="summary-total-row">' +
+        '<div class="summary-total-left">' +
         '<span class="summary-total-label">Total</span>' +
+        renderPriceStatusBadgeHtml(estimate, totals.discountPercent) +
+        "</div>" +
         '<span class="summary-total-val">' +
         esc(Est.formatINR(totals.finalTotal)) +
         "</span>" +
         "</div>";
+
+      var rmHrDiscBtn = document.getElementById("removeHourlyDiscInlineBtn");
+      if (rmHrDiscBtn) {
+        rmHrDiscBtn.addEventListener("click", function () {
+          State.setState(function (prev) {
+            return Object.assign({}, prev, {
+              estimate: Object.assign({}, prev.estimate, {
+                discountPercent: 0,
+                priceAdjustmentMode: "manual",
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  discount: true
+                })
+              })
+            });
+          });
+          var inp = document.getElementById("hourlyDiscountPercentInput");
+          if (inp) inp.value = "0";
+          var rng = document.getElementById("hourlyDiscountRange");
+          if (rng) rng.value = "0";
+          els.costContent.querySelectorAll("[data-discount]").forEach(function (b) {
+            b.classList.toggle("active", Number(b.getAttribute("data-discount")) === 0);
+          });
+          updateCostSummaryNumbers();
+        });
+      }
     }
 
     var gapHost = document.getElementById("costGapHost");
@@ -934,28 +1487,170 @@
 
   var budgetAdjustFeedback = null;
 
-  function renderPackageQuoteBody(state) {
-    var estimate = state.estimate || {};
-    var bd = Est.getPackageBreakdown(estimate.selectedPackage, estimate.priceList);
-    var titleEl = document.getElementById("pkgQuoteTitle");
-    if (titleEl) {
-      titleEl.textContent = bd.plan
-        ? "Quote: " + bd.plan.name
-        : "Quote: No plan selected";
+  function computePackagesBudgetFit(priceList, target, forcedPlanId) {
+    var prices = Est.calculatePackagePrices(priceList);
+    var order = ["standard", "medium", "premium"];
+    var chosen =
+      forcedPlanId && order.indexOf(forcedPlanId) !== -1 ? forcedPlanId : null;
+
+    if (!chosen) {
+      for (var j = order.length - 1; j >= 0; j -= 1) {
+        if (prices[order[j]] <= target) {
+          chosen = order[j];
+          break;
+        }
+      }
+      if (!chosen) chosen = "standard";
     }
 
-    var bodyEl = document.getElementById("pkgQuoteBody");
-    if (!bodyEl) return;
+    var basePrice = prices[chosen];
+    var planName = chosen.charAt(0).toUpperCase() + chosen.slice(1);
+    var discountPercent = Est.calculateDiscountPercentForBudget(basePrice, target);
+    var bd = Est.getPackageBreakdown(chosen, priceList, {
+      discountPercent: discountPercent
+    });
 
-    if (!bd.plan) {
-      bodyEl.innerHTML =
-        '<div class="est-empty" style="padding:28px 16px;">' +
-        '<div style="font-size:0.9rem;font-weight:600;color:var(--ink);">No package selected</div>' +
-        '<p class="privacy-note" style="margin-top:4px;">Choose Standard, Medium, or Premium above to view the itemized quote and payment split.</p>' +
-        "</div>";
-      return;
+    if (discountPercent > 0) {
+      return {
+        chosen: chosen,
+        discountPercent: discountPercent,
+        discountAmount: bd.discountAmount,
+        subtotal: bd.subtotal,
+        finalTotal: bd.total,
+        feedback: {
+          warn: false,
+          text:
+            "Selected " +
+            planName +
+            " (Subtotal " +
+            Est.formatINR(bd.subtotal) +
+            ") with " +
+            discountPercent +
+            "% discount (-" +
+            Est.formatINR(bd.discountAmount) +
+            ") to match client's " +
+            Est.formatINR(target) +
+            " budget."
+        }
+      };
     }
 
+    if (bd.subtotal === target) {
+      return {
+        chosen: chosen,
+        discountPercent: 0,
+        discountAmount: 0,
+        subtotal: bd.subtotal,
+        finalTotal: bd.total,
+        feedback: {
+          warn: false,
+          text:
+            "Selected " +
+            planName +
+            " (" +
+            Est.formatINR(bd.subtotal) +
+            ") — exact match with 0% discount."
+        }
+      };
+    }
+
+    return {
+      chosen: chosen,
+      discountPercent: 0,
+      discountAmount: 0,
+      subtotal: bd.subtotal,
+      finalTotal: bd.total,
+      feedback: {
+        warn: false,
+        text:
+          "Selected " +
+          planName +
+          " (" +
+          Est.formatINR(bd.subtotal) +
+          ") — fits within the " +
+          Est.formatINR(target) +
+          " budget (0% discount, " +
+          Est.formatINR(target - bd.subtotal) +
+          " headroom)."
+      }
+    };
+  }
+
+  function computeHourlyTierFit(target, confirmed, hourlyRate, priceList) {
+    var tiers = ["starter", "standard", "custom"];
+    var candidates = tiers.map(function (tId) {
+      var built = Est.buildLineItemsForTier(tId, confirmed, hourlyRate, priceList);
+      var totals = Est.calculateEstimateTotals(
+        {
+          lineItems: built,
+          hourlyRate: hourlyRate,
+          discountPercent: 0
+        },
+        0
+      );
+      return {
+        tierId: tId,
+        lineItems: built,
+        baseTotal: totals.baseSubtotal
+      };
+    });
+
+    var picked = null;
+    for (var j = candidates.length - 1; j >= 0; j -= 1) {
+      if (candidates[j].baseTotal <= target) {
+        picked = candidates[j];
+        break;
+      }
+    }
+    if (!picked) picked = candidates[0];
+
+    var discountPercent = Est.calculateDiscountPercentForBudget(
+      picked.baseTotal,
+      target
+    );
+    var totals = Est.calculateEstimateTotals(
+      {
+        lineItems: picked.lineItems,
+        hourlyRate: hourlyRate,
+        discountPercent: discountPercent
+      },
+      0
+    );
+    var tierLabel = picked.tierId.charAt(0).toUpperCase() + picked.tierId.slice(1);
+
+    return {
+      selectedTier: picked.tierId,
+      lineItems: picked.lineItems,
+      discountPercent: discountPercent,
+      discountAmount: totals.discountAmount,
+      finalTotal: totals.finalTotal,
+      feedback: {
+        warn: false,
+        text:
+          discountPercent > 0
+            ? "Loaded " +
+              tierLabel +
+              " (Subtotal " +
+              Est.formatINR(totals.baseSubtotal) +
+              ") with " +
+              discountPercent +
+              "% discount (-" +
+              Est.formatINR(totals.discountAmount) +
+              ") to match client's " +
+              Est.formatINR(target) +
+              " budget."
+            : "Loaded " +
+              tierLabel +
+              " deliverables (" +
+              Est.formatINR(totals.finalTotal) +
+              ") within the " +
+              Est.formatINR(target) +
+              " budget (0% discount)."
+      }
+    };
+  }
+
+  function buildPackageQuoteDynamicHtml(estimate, bd) {
     var rowsHtml = bd.items
       .map(function (it) {
         return (
@@ -976,12 +1671,41 @@
       })
       .join("");
 
-    bodyEl.innerHTML =
+    rowsHtml +=
+      '<div class="quote-item-row">' +
+      '<div style="min-width:0;">' +
+      '<div class="quote-item-title">Subtotal</div>' +
+      '<div class="quote-item-sub">Full itemized package price before discount</div>' +
+      "</div>" +
+      '<div class="quote-item-amt">' +
+      esc(Est.formatINR(bd.subtotal)) +
+      "</div>" +
+      "</div>";
+
+    if (bd.discountPercent > 0) {
+      rowsHtml +=
+        '<div class="quote-item-row">' +
+        '<div style="min-width:0;">' +
+        '<div class="quote-item-title">Discount (' +
+        esc(bd.discountPercent) +
+        '%) <button type="button" id="removePkgDiscInlineBtn" class="btn-link" style="margin-left:6px;">Remove</button></div>' +
+        '<div class="quote-item-sub">Percentage discount applied to subtotal</div>' +
+        "</div>" +
+        '<div class="quote-item-amt" style="color:var(--confirmed-ink);">-' +
+        esc(Est.formatINR(bd.discountAmount)) +
+        "</div>" +
+        "</div>";
+    }
+
+    return (
       '<div class="quote-items">' +
       rowsHtml +
       "</div>" +
       '<div class="summary-total-row">' +
+      '<div class="summary-total-left">' +
       '<span class="summary-total-label">Total</span>' +
+      renderPriceStatusBadgeHtml(estimate, bd.discountPercent) +
+      "</div>" +
       '<span class="summary-total-val">' +
       esc(Est.formatINR(bd.total)) +
       "</span>" +
@@ -997,10 +1721,166 @@
       '<div class="payments-row"><span>30% on delivery</span><strong>' +
       esc(Est.formatINR(bd.payments.delivery)) +
       "</strong></div>" +
+      "</div>"
+    );
+  }
+
+  function applyPkgDiscountManual(nextPct) {
+    var clamped = clampDiscountPct(nextPct);
+    State.setState(function (prev) {
+      return Object.assign({}, prev, {
+        estimate: Object.assign({}, prev.estimate, {
+          discountPercent: clamped,
+          priceAdjustmentMode: "manual",
+          manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+            discount: true
+          })
+        })
+      });
+    });
+    updatePackagePricesInPlace();
+  }
+
+  function wirePackageInlineRemoveButtons() {
+    var rmDiscBtn = document.getElementById("removePkgDiscInlineBtn");
+    if (rmDiscBtn) {
+      rmDiscBtn.addEventListener("click", function () {
+        applyPkgDiscountManual(0);
+      });
+    }
+  }
+
+  function renderPackageQuoteBody(state) {
+    var estimate = state.estimate || {};
+    var bd = Est.getPackageBreakdown(
+      estimate.selectedPackage,
+      estimate.priceList,
+      estimate
+    );
+    var titleEl = document.getElementById("pkgQuoteTitle");
+    if (titleEl) {
+      titleEl.textContent = bd.plan
+        ? "Quote: " + bd.plan.name
+        : "Quote: No plan selected";
+    }
+
+    var bodyEl = document.getElementById("pkgQuoteBody");
+    if (!bodyEl) return;
+
+    if (!bd.plan) {
+      bodyEl.innerHTML =
+        '<div class="est-empty" style="padding:28px 16px;">' +
+        '<div style="font-size:0.9rem;font-weight:600;color:var(--ink);">No package selected</div>' +
+        '<p class="privacy-note" style="margin-top:4px;">Choose Standard, Medium, or Premium above to view the itemized quote and payment split.</p>' +
+        "</div>" +
+        '<div class="quote-pdf-row" style="margin-top:12px;">' +
+        '<button type="button" id="exportSowPkgBtn" class="btn btn-primary btn-full">' +
+        ICONS.download +
+        "<span>Export SOW PDF</span></button>" +
+        '<button type="button" id="downloadInvoicePkgBtn" class="btn btn-full">' +
+        ICONS.download +
+        "<span>Download Invoice PDF</span></button>" +
+        "</div>";
+      var emptyExportBtn = document.getElementById("exportSowPkgBtn");
+      if (emptyExportBtn) {
+        emptyExportBtn.addEventListener("click", handleExportSowPdf);
+      }
+      var emptyInvoiceBtn = document.getElementById("downloadInvoicePkgBtn");
+      if (emptyInvoiceBtn) {
+        emptyInvoiceBtn.addEventListener("click", handleDownloadInvoicePdf);
+      }
+      return;
+    }
+
+    var existingItemsHost = document.getElementById("pkgQuoteItemsHost");
+    if (existingItemsHost) {
+      existingItemsHost.innerHTML = buildPackageQuoteDynamicHtml(estimate, bd);
+      wirePackageInlineRemoveButtons();
+      var discInpSync = document.getElementById("pkgDiscountPercentInput");
+      if (discInpSync && discInpSync !== document.activeElement) {
+        discInpSync.value = String(bd.discountPercent);
+      }
+      var discRangeSync = document.getElementById("pkgDiscountRange");
+      if (discRangeSync && discRangeSync !== document.activeElement) {
+        discRangeSync.value = String(Math.round(bd.discountPercent));
+      }
+      return;
+    }
+
+    bodyEl.innerHTML =
+      '<div id="pkgQuoteItemsHost">' +
+      buildPackageQuoteDynamicHtml(estimate, bd) +
       "</div>" +
+      '<div class="pkg-discount-box">' +
+      '<div class="pkg-discount-head">' +
+      '<label for="pkgDiscountPercentInput" class="payments-title" style="margin:0;">Discount (%)</label>' +
+      '<button type="button" id="resetPkgDiscountBtn" class="btn-link">Reset (0%)</button>' +
+      "</div>" +
+      '<div class="discount-stepper-row">' +
+      '<div class="discount-stepper" role="group" aria-label="Package discount percentage stepper">' +
+      '<button type="button" id="pkgDiscMinusBtn" class="discount-step-btn" aria-label="Decrease discount percentage">−</button>' +
+      '<div class="discount-step-input-wrap">' +
+      '<input id="pkgDiscountPercentInput" type="number" min="0" max="100" step="1" value="' +
+      esc(bd.discountPercent) +
+      '" aria-label="Package discount percentage" />' +
+      '<span style="margin-left:3px;">%</span>' +
+      "</div>" +
+      '<button type="button" id="pkgDiscPlusBtn" class="discount-step-btn" aria-label="Increase discount percentage">+</button>' +
+      "</div>" +
+      '<input id="pkgDiscountRange" type="range" min="0" max="100" step="1" class="discount-slider" value="' +
+      esc(Math.round(bd.discountPercent)) +
+      '" aria-label="Package discount percentage slider" />' +
+      "</div>" +
+      "</div>" +
+      '<div class="quote-actions-stack">' +
       '<button type="button" id="copyPkgQuoteBtn" class="btn btn-primary btn-full">' +
       ICONS.copy +
-      "<span>Copy quote</span></button>";
+      "<span>Copy quote</span></button>" +
+      '<div class="quote-pdf-row">' +
+      '<button type="button" id="exportSowPkgBtn" class="btn btn-primary btn-full">' +
+      ICONS.download +
+      "<span>Export SOW PDF</span></button>" +
+      '<button type="button" id="downloadInvoicePkgBtn" class="btn btn-full">' +
+      ICONS.download +
+      "<span>Download Invoice PDF</span></button>" +
+      "</div>" +
+      "</div>";
+
+    wirePackageInlineRemoveButtons();
+
+    var pkgDiscInput = document.getElementById("pkgDiscountPercentInput");
+    var pkgDiscRange = document.getElementById("pkgDiscountRange");
+    var pkgDiscMinus = document.getElementById("pkgDiscMinusBtn");
+    var pkgDiscPlus = document.getElementById("pkgDiscPlusBtn");
+    var resetPkgDiscBtn = document.getElementById("resetPkgDiscountBtn");
+
+    if (pkgDiscInput) {
+      pkgDiscInput.addEventListener("input", function () {
+        applyPkgDiscountManual(pkgDiscInput.value);
+      });
+    }
+    if (pkgDiscRange) {
+      pkgDiscRange.addEventListener("input", function () {
+        applyPkgDiscountManual(pkgDiscRange.value);
+      });
+    }
+    if (pkgDiscMinus) {
+      pkgDiscMinus.addEventListener("click", function () {
+        var curPct = Number(State.getState().estimate.discountPercent) || 0;
+        applyPkgDiscountManual(Math.max(0, curPct - 1));
+      });
+    }
+    if (pkgDiscPlus) {
+      pkgDiscPlus.addEventListener("click", function () {
+        var curPct = Number(State.getState().estimate.discountPercent) || 0;
+        applyPkgDiscountManual(Math.min(100, curPct + 1));
+      });
+    }
+    if (resetPkgDiscBtn) {
+      resetPkgDiscBtn.addEventListener("click", function () {
+        applyPkgDiscountManual(0);
+      });
+    }
 
     var copyBtn = document.getElementById("copyPkgQuoteBtn");
     if (copyBtn) {
@@ -1011,12 +1891,21 @@
         );
       });
     }
+    var exportPkgBtn = document.getElementById("exportSowPkgBtn");
+    if (exportPkgBtn) {
+      exportPkgBtn.addEventListener("click", handleExportSowPdf);
+    }
+    var invoicePkgBtn = document.getElementById("downloadInvoicePkgBtn");
+    if (invoicePkgBtn) {
+      invoicePkgBtn.addEventListener("click", handleDownloadInvoicePdf);
+    }
   }
 
   function updatePackagePricesInPlace() {
     var state = State.getState();
     var estimate = state.estimate || {};
     var prices = Est.calculatePackagePrices(estimate.priceList);
+    var hasMaint = prices.priceList.maintenanceMonths > 0;
     Est.PACKAGE_PLANS.forEach(function (plan) {
       var priceEl = document.getElementById("pkgPrice-" + plan.id);
       if (priceEl) {
@@ -1028,6 +1917,27 @@
       var btnEl = els.costContent.querySelector(
         '[data-pkg-select="' + plan.id + '"]'
       );
+      var maintRowEl = els.costContent.querySelector(
+        '[data-pkg-maint-row="' + plan.id + '"]'
+      );
+      if (maintRowEl) {
+        var maintInc = Boolean(plan.includes.maintenance) && hasMaint;
+        maintRowEl.classList.toggle("excluded", !maintInc);
+        var markEl = maintRowEl.querySelector(".pkg-mark");
+        if (markEl) {
+          markEl.classList.toggle("yes", maintInc);
+          markEl.classList.toggle("no", !maintInc);
+          markEl.textContent = maintInc ? "✓" : "–";
+        }
+        var lblEl = maintRowEl.querySelector("[data-pkg-maint-label]");
+        if (lblEl) {
+          lblEl.textContent = hasMaint
+            ? "Maintenance (" +
+              prices.priceList.maintenanceMonths +
+              (prices.priceList.maintenanceMonths === 1 ? " mo)" : " mos)")
+            : "Maintenance";
+        }
+      }
       var isSel = estimate.selectedPackage === plan.id;
       if (cardEl) cardEl.classList.toggle("selected", isSel);
       if (btnEl) {
@@ -1065,7 +1975,19 @@
     var hourlyRate =
       Number(estimate.hourlyRate) > 0 ? Number(estimate.hourlyRate) : 1000;
     var bargainMode = Boolean(estimate.bargainMode);
+    var syncedFlags = estimate.syncedFromBrief || {};
+    var overrideFlags = estimate.manualOverrides || {};
     var detectedBudget = Est.parseDetectedBudget(state.draftFields.budget);
+    if (
+      detectedBudget === null &&
+      syncedFlags.budget &&
+      estimate.clientTargetBudget
+    ) {
+      var parsedSyncedBudget = Number(estimate.clientTargetBudget);
+      if (Number.isFinite(parsedSyncedBudget) && parsedSyncedBudget > 0) {
+        detectedBudget = Math.round(parsedSyncedBudget);
+      }
+    }
     var confirmedDeliverableCount = confirmed.filter(function (c) {
       return c.label !== "Budget" && c.label !== "Target Deadline";
     }).length;
@@ -1102,7 +2024,12 @@
       '<section class="card budget-bar-card" aria-label="Client budget">' +
       '<div class="budget-bar-row">' +
       "<div>" +
+      '<div class="budget-bar-title-row">' +
       '<h2 class="budget-bar-title">Client budget</h2>' +
+      (syncedFlags.budget
+        ? '<span id="budgetSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</div>" +
       '<p class="budget-bar-sub">' +
       esc(budgetSubtext) +
       "</p>" +
@@ -1132,18 +2059,32 @@
       var isSel = estimate.selectedPackage === plan.id;
       var listHtml = featureRows
         .map(function (f) {
-          var inc = Boolean(plan.includes[f.key]);
+          var isMaintRow = f.key === "maintenance";
+          var inc = isMaintRow
+            ? Boolean(plan.includes[f.key]) && pl.maintenanceMonths > 0
+            : Boolean(plan.includes[f.key]);
+          var labelText = isMaintRow
+            ? pl.maintenanceMonths > 0
+              ? "Maintenance (" +
+                pl.maintenanceMonths +
+                (pl.maintenanceMonths === 1 ? " mo)" : " mos)")
+              : "Maintenance"
+            : f.label;
           return (
             '<li class="' +
             (inc ? "" : "excluded") +
-            '">' +
+            '"' +
+            (isMaintRow ? ' data-pkg-maint-row="' + esc(plan.id) + '"' : "") +
+            ">" +
             '<span class="pkg-mark ' +
             (inc ? "yes" : "no") +
             '" aria-hidden="true">' +
             (inc ? "✓" : "–") +
             "</span>" +
-            "<span>" +
-            esc(f.label) +
+            "<span" +
+            (isMaintRow ? ' data-pkg-maint-label="1"' : "") +
+            ">" +
+            esc(labelText) +
             "</span>" +
             "</li>"
           );
@@ -1246,7 +2187,11 @@
       '<hr class="price-divider" />' +
       "<div>" +
       '<div class="price-list-row">' +
-      '<label for="pl-pages" class="price-list-label">Pages</label>' +
+      '<label for="pl-pages" class="price-list-label price-list-label-with-badge"><span>Pages</span>' +
+      (syncedFlags.pages
+        ? '<span id="plPagesSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</label>" +
       '<div class="num-box price-list-input"><input id="pl-pages" type="number" min="1" max="50" step="1" data-price-key="pages" value="' +
       esc(pl.pages) +
       '" /></div>' +
@@ -1257,11 +2202,26 @@
           ". Edit it.</p>"
         : "") +
       "</div>" +
+      "<div>" +
       '<div class="price-list-row">' +
-      '<label for="pl-maintenanceMonths" class="price-list-label">Maintenance months</label>' +
+      '<label for="pl-maintenanceMonths" class="price-list-label price-list-label-with-badge"><span>Maintenance months</span>' +
+      (syncedFlags.maintenanceMonths
+        ? '<span id="plMaintSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</label>" +
       '<div class="num-box price-list-input"><input id="pl-maintenanceMonths" type="number" min="0" max="60" step="1" data-price-key="maintenanceMonths" value="' +
       esc(pl.maintenanceMonths) +
       '" /></div>' +
+      "</div>" +
+      '<div class="maint-slider-row">' +
+      '<input id="pl-maintenanceMonthsRange" type="range" min="0" max="60" step="1" class="maint-slider" value="' +
+      esc(pl.maintenanceMonths) +
+      '" aria-label="Maintenance months slider" />' +
+      '<span id="plMaintSliderVal" class="maint-slider-val">' +
+      esc(pl.maintenanceMonths) +
+      (pl.maintenanceMonths === 1 ? " mo" : " mos") +
+      "</span>" +
+      "</div>" +
       "</div>" +
       "</div>" +
       "</div>" +
@@ -1315,85 +2275,108 @@
       );
     }).join("");
 
-    var tableHtml =
-      estimate.lineItems.length === 0
-        ? '<div class="est-empty">' +
+    function buildHourlyTableHtml(curEstimate, curHourlyRate, curSynced, curOverrides) {
+      var items = (curEstimate && curEstimate.lineItems) || [];
+      if (items.length === 0) {
+        return (
+          '<div class="est-empty">' +
           '<div style="font-size:0.9rem;font-weight:600;color:var(--ink);">No deliverables added yet</div>' +
           '<p class="privacy-note" style="margin-top:4px;">Choose a preset tier above or click <strong>+ Add item</strong> to itemize your estimate.</p>' +
           "</div>"
-        : '<div class="est-table-head">' +
-          '<span class="sr-only">Include</span>' +
-          "<span>Deliverable</span>" +
-          '<span style="text-align:right;">Hours</span>' +
-          '<span style="text-align:right;">Amount</span>' +
-          '<span class="sr-only">Delete</span>' +
-          "</div>" +
-          '<div class="est-rows">' +
-          estimate.lineItems
-            .map(function (item) {
-              var hrsVal =
-                typeof item.hours === "number" && item.hours > 0
-                  ? item.hours
-                  : item.amount > 0 && hourlyRate > 0
-                    ? Math.round((item.amount / hourlyRate) * 10) / 10
-                    : "";
-              return (
-                '<div class="est-row' +
-                (item.included ? "" : " excluded") +
-                '" data-est-row="' +
-                esc(item.id) +
-                '">' +
-                '<input type="checkbox" data-est-check="' +
-                esc(item.id) +
-                '"' +
-                (item.included ? " checked" : "") +
-                ' aria-label="Include ' +
-                esc(item.label) +
-                '" />' +
-                '<div class="est-label-wrap">' +
-                '<input type="text" class="est-label-input' +
-                (item.included ? "" : " excluded") +
-                '" data-est-label="' +
-                esc(item.id) +
-                '" value="' +
-                esc(item.label) +
-                '" />' +
-                (item.source === "brief"
-                  ? '<span class="tag-brief">From Brief</span>'
+        );
+      }
+      return (
+        '<div class="est-table-head">' +
+        '<span class="sr-only">Include</span>' +
+        "<span>Deliverable</span>" +
+        '<span style="text-align:right;">Hours</span>' +
+        '<span style="text-align:right;">Amount</span>' +
+        '<span class="sr-only">Delete</span>' +
+        "</div>" +
+        '<div class="est-rows">' +
+        items
+          .map(function (item) {
+            var hrsVal =
+              typeof item.hours === "number" && item.hours > 0
+                ? item.hours
+                : item.amount > 0 && curHourlyRate > 0
+                  ? Math.round((item.amount / curHourlyRate) * 10) / 10
+                  : "";
+            return (
+              '<div class="est-row' +
+              (item.included ? "" : " excluded") +
+              '" data-est-row="' +
+              esc(item.id) +
+              '"' +
+              (item.source ? ' data-est-source="' + esc(item.source) + '"' : "") +
+              ">" +
+              '<input type="checkbox" data-est-check="' +
+              esc(item.id) +
+              '"' +
+              (item.included ? " checked" : "") +
+              ' aria-label="Include ' +
+              esc(item.label) +
+              '" />' +
+              '<div class="est-label-wrap">' +
+              '<input type="text" class="est-label-input' +
+              (item.included ? "" : " excluded") +
+              '" data-est-label="' +
+              esc(item.id) +
+              '" value="' +
+              esc(item.label) +
+              '" />' +
+              (item.source === "brief"
+                ? '<span class="tag-brief">From Brief</span>'
+                : item.source === "maintenance" &&
+                    curSynced.maintenanceMonths &&
+                    !curOverrides.maintenanceMonths
+                  ? '<span class="tag-brief" data-maint-hourly-badge="1">Synced from brief</span>'
                   : "") +
-                "</div>" +
-                '<div class="num-box">' +
-                '<input type="number" min="0" step="0.5" placeholder="0" data-est-hours="' +
-                esc(item.id) +
-                '" value="' +
-                esc(hrsVal) +
-                '" aria-label="Hours for ' +
-                esc(item.label) +
-                '" />' +
-                '<span style="margin-left:3px;">h</span>' +
-                "</div>" +
-                '<div class="num-box">' +
-                '<span style="margin-right:3px;">₹</span>' +
-                '<input type="number" min="0" step="500" placeholder="0" data-est-amount="' +
-                esc(item.id) +
-                '" value="' +
-                (item.amount === 0 ? "" : esc(item.amount)) +
-                '" aria-label="Amount for ' +
-                esc(item.label) +
-                '" />' +
-                "</div>" +
-                '<button type="button" class="btn-icon danger" data-est-del="' +
-                esc(item.id) +
-                '" aria-label="Delete ' +
-                esc(item.label) +
-                '">' +
-                ICONS.trash +
-                "</button>" +
-                "</div>"
-              );
-            })
-            .join("") +
-          "</div>";
+              "</div>" +
+              '<div class="num-box">' +
+              '<input type="number" min="0" step="0.5" placeholder="0" data-est-hours="' +
+              esc(item.id) +
+              '" value="' +
+              esc(hrsVal) +
+              '" aria-label="Hours for ' +
+              esc(item.label) +
+              '" />' +
+              '<span style="margin-left:3px;">h</span>' +
+              "</div>" +
+              '<div class="num-box">' +
+              '<span style="margin-right:3px;">₹</span>' +
+              '<input type="number" min="0" step="500" placeholder="0" data-est-amount="' +
+              esc(item.id) +
+              '" value="' +
+              (item.amount === 0 ? "" : esc(item.amount)) +
+              '" aria-label="Amount for ' +
+              esc(item.label) +
+              '" />' +
+              "</div>" +
+              '<button type="button" class="btn-icon danger" data-est-del="' +
+              esc(item.id) +
+              '" aria-label="Delete ' +
+              esc(item.label) +
+              '">' +
+              ICONS.trash +
+              "</button>" +
+              "</div>"
+            );
+          })
+          .join("") +
+        "</div>"
+      );
+    }
+
+    var tableHtml = buildHourlyTableHtml(
+      estimate,
+      hourlyRate,
+      syncedFlags,
+      overrideFlags
+    );
+    var effMaintRate = Est.getEffectiveMaintenanceRate(pl);
+    var maintPreviewTotal =
+      pl.maintenanceMonths > 0 ? pl.maintenanceMonths * effMaintRate : 0;
 
     var discountsHtml = Est.DISCOUNT_OPTIONS.map(function (pct) {
       return (
@@ -1440,13 +2423,46 @@
       "</label>" +
       "</div>" +
       '<div class="card-pad">' +
+      '<div class="hourly-maint-bar">' +
+      '<div class="hourly-maint-left">' +
+      '<label for="hr-maintenanceMonths" class="rate-card-label price-list-label-with-badge"><span>Maintenance months</span>' +
+      (syncedFlags.maintenanceMonths && !overrideFlags.maintenanceMonths
+        ? '<span id="hrMaintSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</label>" +
+      '<span id="hrMaintRatePreview" class="hourly-maint-preview">' +
+      esc(Est.formatINR(effMaintRate)) +
+      "/mo = " +
+      esc(Est.formatINR(maintPreviewTotal)) +
+      "</span>" +
+      "</div>" +
+      '<div class="hourly-maint-controls">' +
+      '<input id="hr-maintenanceMonthsRange" type="range" min="0" max="60" step="1" class="maint-slider" value="' +
+      esc(pl.maintenanceMonths) +
+      '" aria-label="Hourly maintenance months slider" />' +
+      '<div class="num-box" style="width:94px;flex-shrink:0;">' +
+      '<input id="hr-maintenanceMonths" type="number" min="0" max="60" step="1" value="' +
+      esc(pl.maintenanceMonths) +
+      '" aria-label="Maintenance months" />' +
+      '<span style="margin-left:3px;">mos</span>' +
+      "</div>" +
+      "</div>" +
+      "</div>" +
       '<div class="tier-strip">' +
-      '<span class="rate-card-label">Quick tiers:</span>' +
+      '<span class="rate-card-label price-list-label-with-badge"><span>Quick tiers:</span>' +
+      ((syncedFlags.pages || syncedFlags.budget) &&
+      !overrideFlags.packageOrTier &&
+      estimate.selectedTier
+        ? '<span id="hourlyTierSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</span>" +
       '<div class="tier-pills">' +
       tierPillsHtml +
       "</div>" +
       "</div>" +
+      '<div id="hourlyTableHost">' +
       tableHtml +
+      "</div>" +
       "</div>" +
       "</section>" +
       // Right 1fr Column: Summary + Bargain mode
@@ -1456,9 +2472,19 @@
       '<div class="card-pad-sm">' +
       '<div id="costSummaryRows"></div>' +
       '<p class="privacy-note" style="margin-top:10px;margin-bottom:14px;">Valid only once TBC items are confirmed.</p>' +
+      '<div class="quote-actions-stack">' +
       '<button type="button" id="copyQuoteBtn" class="btn btn-primary btn-full">' +
       ICONS.copy +
       "<span>Copy quote summary</span></button>" +
+      '<div class="quote-pdf-row">' +
+      '<button type="button" id="exportSowHourlyBtn" class="btn btn-primary btn-full">' +
+      ICONS.download +
+      "<span>Export SOW PDF</span></button>" +
+      '<button type="button" id="downloadInvoiceHourlyBtn" class="btn btn-full">' +
+      ICONS.download +
+      "<span>Download Invoice PDF</span></button>" +
+      "</div>" +
+      "</div>" +
       "</div>" +
       "</section>" +
       '<section class="card" aria-label="Bargain mode">' +
@@ -1471,10 +2497,30 @@
       "<span>Offer a discounted bundle or unlock a client discount to drop in from the wings.</span>" +
       "</label>" +
       '<div id="bargainControlsWrap" class="bargain-controls' +
-      (bargainMode ? "" : " hidden") +
+      (bargainMode || (Number(estimate.discountPercent) || 0) > 0
+        ? ""
+        : " hidden") +
       '">' +
       "<div>" +
-      '<span class="field-label">Discount</span>' +
+      '<div class="pkg-discount-head" style="margin-bottom:8px;">' +
+      '<label for="hourlyDiscountPercentInput" class="field-label" style="margin:0;">Discount (%)</label>' +
+      '<button type="button" id="resetHourlyDiscountBtn" class="btn-link">Reset (0%)</button>' +
+      "</div>" +
+      '<div class="discount-stepper-row" style="margin-bottom:10px;">' +
+      '<div class="discount-stepper" role="group" aria-label="Hourly discount percentage stepper">' +
+      '<button type="button" id="hourlyDiscMinusBtn" class="discount-step-btn" aria-label="Decrease discount percentage">−</button>' +
+      '<div class="discount-step-input-wrap">' +
+      '<input id="hourlyDiscountPercentInput" type="number" min="0" max="100" step="1" value="' +
+      esc(clampDiscountPct(estimate.discountPercent)) +
+      '" aria-label="Hourly discount percentage" />' +
+      '<span style="margin-left:3px;">%</span>' +
+      "</div>" +
+      '<button type="button" id="hourlyDiscPlusBtn" class="discount-step-btn" aria-label="Increase discount percentage">+</button>' +
+      "</div>" +
+      '<input id="hourlyDiscountRange" type="range" min="0" max="100" step="1" class="discount-slider" value="' +
+      esc(Math.round(clampDiscountPct(estimate.discountPercent))) +
+      '" aria-label="Hourly discount percentage slider" />' +
+      "</div>" +
       '<div class="discount-grid">' +
       discountsHtml +
       "</div>" +
@@ -1516,12 +2562,78 @@
         btn.addEventListener("click", function () {
           var nextMode = btn.getAttribute("data-cost-mode");
           if (nextMode !== "packages" && nextMode !== "hourly") return;
-          budgetAdjustFeedback = null;
+          var curBefore = State.getState();
+          var curEst = curBefore.estimate || {};
+          var curSync = curEst.syncedFromBrief || {};
+          var curOver = curEst.manualOverrides || {};
+          var syncedTarget = Math.round(
+            parseFloat(String(curEst.clientTargetBudget || "").replace(/[^\d.]/g, ""))
+          );
+          var nextDiscToSync = curEst.discountPercent;
+          var nextBargainToSync = curEst.bargainMode;
+          if (
+            curSync.budget &&
+            !curOver.discount &&
+            Number.isFinite(syncedTarget) &&
+            syncedTarget > 0
+          ) {
+            if (nextMode === "packages") {
+              var pFit = computePackagesBudgetFit(
+                curEst.priceList,
+                syncedTarget,
+                curOver.packageOrTier ? curEst.selectedPackage : null
+              );
+              budgetAdjustFeedback = pFit.feedback;
+              nextDiscToSync = pFit.discountPercent;
+            } else {
+              if (curOver.packageOrTier) {
+                var hrBaseTotals = Est.calculateEstimateTotals(
+                  Object.assign({}, curEst, { discountPercent: 0 }),
+                  0
+                );
+                nextDiscToSync = Est.calculateDiscountPercentForBudget(
+                  hrBaseTotals.baseSubtotal,
+                  syncedTarget
+                );
+                budgetAdjustFeedback = {
+                  warn: false,
+                  text:
+                    nextDiscToSync > 0
+                      ? "Applied " +
+                        nextDiscToSync +
+                        "% discount on " +
+                        Est.formatINR(hrBaseTotals.baseSubtotal) +
+                        " subtotal to match client's " +
+                        Est.formatINR(syncedTarget) +
+                        " budget."
+                      : "Current hourly subtotal (" +
+                        Est.formatINR(hrBaseTotals.baseSubtotal) +
+                        ") fits within " +
+                        Est.formatINR(syncedTarget) +
+                        " (0% discount)."
+                };
+              } else {
+                var hFit = computeHourlyTierFit(
+                  syncedTarget,
+                  curBefore.confirmed,
+                  curEst.hourlyRate,
+                  curEst.priceList
+                );
+                budgetAdjustFeedback = hFit.feedback;
+                nextDiscToSync = hFit.discountPercent;
+              }
+              if (nextDiscToSync > 0) nextBargainToSync = true;
+            }
+          } else {
+            budgetAdjustFeedback = null;
+          }
           renderBudgetFeedback();
           State.setState(function (prev) {
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
-                costMode: nextMode
+                costMode: nextMode,
+                discountPercent: nextDiscToSync,
+                bargainMode: nextBargainToSync
               })
             });
           });
@@ -1541,6 +2653,30 @@
           var hrPane = document.getElementById("hourlyPane");
           if (pkgPane) pkgPane.classList.toggle("hidden", nextMode !== "packages");
           if (hrPane) hrPane.classList.toggle("hidden", nextMode !== "hourly");
+          if (nextMode === "packages") {
+            updatePackagePricesInPlace();
+          } else {
+            var hrDiscInp = document.getElementById("hourlyDiscountPercentInput");
+            if (hrDiscInp) hrDiscInp.value = String(nextDiscToSync);
+            var hrDiscRng = document.getElementById("hourlyDiscountRange");
+            if (hrDiscRng) hrDiscRng.value = String(Math.round(nextDiscToSync));
+            var bargainCb = document.getElementById("bargainModeCb");
+            if (bargainCb) bargainCb.checked = Boolean(nextBargainToSync);
+            var bargainWrap = document.getElementById("bargainControlsWrap");
+            if (bargainWrap) {
+              bargainWrap.classList.toggle(
+                "hidden",
+                !nextBargainToSync && !(Number(nextDiscToSync) > 0)
+              );
+            }
+            els.costContent.querySelectorAll("[data-discount]").forEach(function (b) {
+              b.classList.toggle(
+                "active",
+                Number(b.getAttribute("data-discount")) === Number(nextDiscToSync)
+              );
+            });
+            updateCostSummaryNumbers();
+          }
         });
       });
 
@@ -1551,10 +2687,18 @@
         var val = budgetBarInput.value;
         budgetAdjustFeedback = null;
         renderBudgetFeedback();
+        var syncedBadge = document.getElementById("budgetSyncedBadge");
+        if (syncedBadge) syncedBadge.remove();
         State.setState(function (prev) {
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
-              clientTargetBudget: val
+              clientTargetBudget: val,
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                budget: true
+              }),
+              syncedFromBrief: Object.assign({}, prev.estimate.syncedFromBrief, {
+                budget: false
+              })
             })
           });
         });
@@ -1583,189 +2727,113 @@
         }
 
         if (cur.estimate.costMode === "packages") {
-          var prices = Est.calculatePackagePrices(cur.estimate.priceList);
-          var chosen = "standard";
-          if (target >= prices.premium) {
-            chosen = "premium";
-            budgetAdjustFeedback = {
-              warn: false,
-              text:
-                "Selected Premium (" +
-                Est.formatINR(prices.premium) +
-                ") — fits within the " +
-                Est.formatINR(target) +
-                " budget with " +
-                Est.formatINR(target - prices.premium) +
-                " headroom."
-            };
-          } else if (target >= prices.medium) {
-            chosen = "medium";
-            budgetAdjustFeedback = {
-              warn: false,
-              text:
-                "Selected Medium (" +
-                Est.formatINR(prices.medium) +
-                ") — best fit for a " +
-                Est.formatINR(target) +
-                " budget (" +
-                Est.formatINR(target - prices.medium) +
-                " headroom)."
-            };
-          } else if (target >= prices.standard) {
-            chosen = "standard";
-            budgetAdjustFeedback = {
-              warn: false,
-              text:
-                "Selected Standard (" +
-                Est.formatINR(prices.standard) +
-                ") — fits within the " +
-                Est.formatINR(target) +
-                " budget."
-            };
-          } else {
-            chosen = "standard";
-            budgetAdjustFeedback = {
-              warn: true,
-              text:
-                "Selected Standard (" +
-                Est.formatINR(prices.standard) +
-                ") — lowest package is still " +
-                Est.formatINR(prices.standard - target) +
-                " above " +
-                Est.formatINR(target) +
-                ". Consider reducing page count or adjusting the Price list."
-            };
-          }
+          var pkgFit = computePackagesBudgetFit(
+            cur.estimate.priceList,
+            target,
+            cur.estimate.selectedPackage
+          );
+          budgetAdjustFeedback = pkgFit.feedback;
 
           State.setState(function (prev) {
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
-                selectedPackage: chosen
+                selectedPackage: pkgFit.chosen,
+                discountPercent: pkgFit.discountPercent,
+                priceAdjustmentMode: "auto",
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true,
+                  discount: false
+                })
               })
             });
           });
           updatePackagePricesInPlace();
           renderBudgetFeedback();
-          showToast("Plan adjusted to " + chosen.charAt(0).toUpperCase() + chosen.slice(1) + ".");
+          showToast(
+            pkgFit.discountPercent > 0
+              ? "Applied " +
+                pkgFit.discountPercent +
+                "% discount to match " +
+                Est.formatINR(target) +
+                "."
+              : "Subtotal already fits within " + Est.formatINR(target) + " (0% discount)."
+          );
         } else {
-          // Hourly mode: pick closest preset tier if no priced items exist, or pick best rate card / discount
-          var items = cur.estimate.lineItems || [];
-          var hasPriced = items.some(function (i) {
-            return i.included && i.amount > 0;
+          var hasCustomItems = (cur.estimate.lineItems || []).some(function (i) {
+            return i && i.source === "custom" && i.included && i.amount > 0;
           });
-          if (!hasPriced) {
-            var tierToUse =
-              target >= 25000
-                ? "custom"
-                : target >= 15000
-                  ? "standard"
-                  : "starter";
-            var built = Est.buildLineItemsForTier(
-              tierToUse,
+          if (!hasCustomItems && !cur.estimate.selectedTier) {
+            var hourlyFit = computeHourlyTierFit(
+              target,
               cur.confirmed,
-              cur.estimate.hourlyRate
+              cur.estimate.hourlyRate,
+              cur.estimate.priceList
             );
             State.setState(function (prev) {
               return Object.assign({}, prev, {
                 estimate: Object.assign({}, prev.estimate, {
-                  selectedTier: tierToUse,
-                  lineItems: built
+                  selectedTier: hourlyFit.selectedTier,
+                  lineItems: hourlyFit.lineItems,
+                  bargainMode: hourlyFit.discountPercent > 0,
+                  discountPercent: hourlyFit.discountPercent,
+                  priceAdjustmentMode: "auto",
+                  manualOverrides: Object.assign(
+                    {},
+                    prev.estimate.manualOverrides,
+                    { packageOrTier: true, discount: false }
+                  )
                 })
               });
             });
-            var tierLabel =
-              tierToUse.charAt(0).toUpperCase() + tierToUse.slice(1);
-            budgetAdjustFeedback = {
-              warn: target < 8000,
-              text:
-                target < 8000
-                  ? "Loaded Starter (₹8,000) — " +
-                    Est.formatINR(8000 - target) +
-                    " above target. Uncheck secondary items or lower your hourly rate."
-                  : "Loaded " +
-                    tierLabel +
-                    " deliverables to match the " +
-                    Est.formatINR(target) +
-                    " budget."
-            };
+            budgetAdjustFeedback = hourlyFit.feedback;
             renderCostView();
             return;
           }
 
-          var totals = Est.calculateEstimateTotals(cur.estimate, 0);
-          if (totals.baseSubtotal <= target) {
-            State.setState(function (prev) {
-              return Object.assign({}, prev, {
-                estimate: Object.assign({}, prev.estimate, {
-                  discountPercent: 0
+          var curTotals = Est.calculateEstimateTotals(
+            Object.assign({}, cur.estimate, { discountPercent: 0 }),
+            0
+          );
+          var discPct = Est.calculateDiscountPercentForBudget(
+            curTotals.baseSubtotal,
+            target
+          );
+          var newTotals = Est.calculateEstimateTotals(
+            Object.assign({}, cur.estimate, { discountPercent: discPct }),
+            0
+          );
+          State.setState(function (prev) {
+            return Object.assign({}, prev, {
+              estimate: Object.assign({}, prev.estimate, {
+                bargainMode: discPct > 0 ? true : prev.estimate.bargainMode,
+                discountPercent: discPct,
+                priceAdjustmentMode: "auto",
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  discount: false
                 })
-              });
+              })
             });
-            budgetAdjustFeedback = {
-              warn: false,
-              text:
-                "Current hourly scope (" +
-                Est.formatINR(totals.baseSubtotal) +
-                ") already fits within " +
-                Est.formatINR(target) +
-                " — no discount needed."
-            };
-            renderCostView();
-            return;
-          }
-
-          // Try smallest discount (5, 10, 15%) that fits
-          var fitDiscount = null;
-          [5, 10, 15].forEach(function (pct) {
-            if (fitDiscount !== null) return;
-            var discounted =
-              totals.baseSubtotal - Math.round(totals.baseSubtotal * (pct / 100));
-            if (discounted <= target) fitDiscount = pct;
           });
-
-          if (fitDiscount !== null) {
-            State.setState(function (prev) {
-              return Object.assign({}, prev, {
-                estimate: Object.assign({}, prev.estimate, {
-                  bargainMode: true,
-                  discountPercent: fitDiscount
-                })
-              });
-            });
-            budgetAdjustFeedback = {
-              warn: false,
-              text:
-                "Applied " +
-                fitDiscount +
-                "% bargain discount to bring the estimate within " +
-                Est.formatINR(target) +
-                "."
-            };
-            renderCostView();
-          } else {
-            State.setState(function (prev) {
-              return Object.assign({}, prev, {
-                estimate: Object.assign({}, prev.estimate, {
-                  bargainMode: true,
-                  discountPercent: 15
-                })
-              });
-            });
-            var afterMax =
-              totals.baseSubtotal - Math.round(totals.baseSubtotal * 0.15);
-            budgetAdjustFeedback = {
-              warn: true,
-              text:
-                "Even with a 15% discount (" +
-                Est.formatINR(afterMax) +
-                "), scope is " +
-                Est.formatINR(afterMax - target) +
-                " above " +
-                Est.formatINR(target) +
-                ". Consider switching rate card or unchecking 1–2 deliverables."
-            };
-            renderCostView();
-          }
+          budgetAdjustFeedback = {
+            warn: false,
+            text:
+              discPct > 0
+                ? "Applied " +
+                  discPct +
+                  "% discount (-" +
+                  Est.formatINR(newTotals.discountAmount) +
+                  ") on " +
+                  Est.formatINR(newTotals.baseSubtotal) +
+                  " subtotal to match " +
+                  Est.formatINR(target) +
+                  "."
+                : "Current hourly subtotal (" +
+                  Est.formatINR(curTotals.baseSubtotal) +
+                  ") fits within " +
+                  Est.formatINR(target) +
+                  " (0% discount)."
+          };
+          renderCostView();
         }
       });
     }
@@ -1774,9 +2842,14 @@
     function togglePackagePlan(planId) {
       State.setState(function (prev) {
         var nextSel = prev.estimate.selectedPackage === planId ? null : planId;
+        var nextMode = nextManualAdjMode(prev.estimate);
         return Object.assign({}, prev, {
           estimate: Object.assign({}, prev.estimate, {
-            selectedPackage: nextSel
+            selectedPackage: nextSel,
+            priceAdjustmentMode: nextMode,
+            manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+              packageOrTier: true
+            })
           })
         });
       });
@@ -1820,6 +2893,119 @@
         });
       });
 
+    function syncMaintenanceControlsUI(plObj) {
+      var mVal = plObj.maintenanceMonths;
+      var effRate = Est.getEffectiveMaintenanceRate(plObj);
+      var mTotal = mVal > 0 ? mVal * effRate : 0;
+
+      var plNum = document.getElementById("pl-maintenanceMonths");
+      if (plNum && plNum !== document.activeElement) plNum.value = String(mVal);
+      var plRange = document.getElementById("pl-maintenanceMonthsRange");
+      if (plRange && plRange !== document.activeElement) plRange.value = String(mVal);
+      var plSliderVal = document.getElementById("plMaintSliderVal");
+      if (plSliderVal) plSliderVal.textContent = mVal + (mVal === 1 ? " mo" : " mos");
+
+      var hrNum = document.getElementById("hr-maintenanceMonths");
+      if (hrNum && hrNum !== document.activeElement) hrNum.value = String(mVal);
+      var hrRange = document.getElementById("hr-maintenanceMonthsRange");
+      if (hrRange && hrRange !== document.activeElement) hrRange.value = String(mVal);
+      var hrPreview = document.getElementById("hrMaintRatePreview");
+      if (hrPreview) {
+        hrPreview.textContent = Est.formatINR(effRate) + "/mo = " + Est.formatINR(mTotal);
+      }
+
+      var badgeIds = ["plMaintSyncedBadge", "hrMaintSyncedBadge"];
+      badgeIds.forEach(function (bid) {
+        var bel = document.getElementById(bid);
+        if (bel) bel.remove();
+      });
+      els.costContent.querySelectorAll("[data-maint-hourly-badge]").forEach(function (el) {
+        el.remove();
+      });
+    }
+
+    function syncHourlyMaintenanceTableInPlace() {
+      var curState = State.getState();
+      var curEst = curState.estimate || {};
+      var curItems = curEst.lineItems || [];
+      var maintItem = curItems.find(function (it) {
+        return it && it.source === "maintenance";
+      });
+      var existingRow = els.costContent.querySelector('[data-est-source="maintenance"]');
+
+      if ((maintItem && !existingRow) || (!maintItem && existingRow)) {
+        var host = document.getElementById("hourlyTableHost");
+        if (host) {
+          var curRate = Number(curEst.hourlyRate) > 0 ? Number(curEst.hourlyRate) : 1000;
+          host.innerHTML = buildHourlyTableHtml(
+            curEst,
+            curRate,
+            curEst.syncedFromBrief || {},
+            curEst.manualOverrides || {}
+          );
+          wireHourlyTableRows();
+        }
+        return;
+      }
+
+      if (maintItem && existingRow) {
+        var id = maintItem.id;
+        existingRow.classList.toggle("excluded", !maintItem.included);
+        var cb = existingRow.querySelector('[data-est-check="' + id + '"]');
+        if (cb) cb.checked = Boolean(maintItem.included);
+        var lbl = existingRow.querySelector('[data-est-label="' + id + '"]');
+        if (lbl) {
+          lbl.value = maintItem.label;
+          lbl.classList.toggle("excluded", !maintItem.included);
+        }
+        var hrs = existingRow.querySelector('[data-est-hours="' + id + '"]');
+        if (hrs) hrs.value = maintItem.hours > 0 ? String(maintItem.hours) : "";
+        var amt = existingRow.querySelector('[data-est-amount="' + id + '"]');
+        if (amt) amt.value = maintItem.amount > 0 ? String(maintItem.amount) : "";
+      }
+    }
+
+    function applyMaintenanceMonthsChange(safeVal) {
+      var normalizedVal = Math.max(0, Math.min(60, Math.round(Number(safeVal) || 0)));
+      State.setState(function (prev) {
+        var nextPl = Object.assign(
+          {},
+          Est.normalizePriceList(prev.estimate.priceList),
+          {
+            maintenanceMonths: normalizedVal,
+            maintenanceMonthsInferred: false
+          }
+        );
+        var nextOverrides = Object.assign({}, prev.estimate.manualOverrides, {
+          maintenanceMonths: true
+        });
+        var nextSynced = Object.assign({}, prev.estimate.syncedFromBrief, {
+          maintenanceMonths: false
+        });
+        var nextLineItems = Est.syncMaintenanceLineItem(
+          prev.estimate.lineItems,
+          nextPl,
+          prev.estimate.hourlyRate
+        );
+        var nextMode = nextManualAdjMode(prev.estimate);
+        return Object.assign({}, prev, {
+          estimate: Object.assign({}, prev.estimate, {
+            priceList: nextPl,
+            lineItems: nextLineItems,
+            priceAdjustmentMode: nextMode,
+            manualOverrides: nextOverrides,
+            syncedFromBrief: nextSynced
+          })
+        });
+      });
+
+      var updatedState = State.getState();
+      syncMaintenanceControlsUI(Est.normalizePriceList(updatedState.estimate.priceList));
+      syncHourlyMaintenanceTableInPlace();
+      updatePackagePricesInPlace();
+      updateCostSummaryNumbers();
+    }
+
     // Wire Editable Price List inputs (live in-place updates without losing focus)
     els.costContent
       .querySelectorAll("[data-price-key]")
@@ -1831,18 +3017,40 @@
           if (key === "pages") safeVal = Math.max(1, Math.min(50, safeVal || 1));
           if (key === "maintenanceMonths") safeVal = Math.max(0, Math.min(60, safeVal));
 
+          if (key === "maintenanceMonths") {
+            applyMaintenanceMonthsChange(safeVal);
+            return;
+          }
+
           State.setState(function (prev) {
             var nextPl = Object.assign(
               {},
               Est.normalizePriceList(prev.estimate.priceList)
             );
             nextPl[key] = safeVal;
+            var nextOverrides = Object.assign({}, prev.estimate.manualOverrides);
+            var nextSynced = Object.assign({}, prev.estimate.syncedFromBrief);
             if (key === "pages") {
               nextPl.pagesInferred = false;
+              nextOverrides.pages = true;
+              nextSynced.pages = false;
             }
+            var nextLineItems = prev.estimate.lineItems;
+            if (key === "maintenancePerMonth") {
+              nextLineItems = Est.syncMaintenanceLineItem(
+                nextLineItems,
+                nextPl,
+                prev.estimate.hourlyRate
+              );
+            }
+            var nextMode = nextManualAdjMode(prev.estimate);
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
-                priceList: nextPl
+                priceList: nextPl,
+                lineItems: nextLineItems,
+                priceAdjustmentMode: nextMode,
+                manualOverrides: nextOverrides,
+                syncedFromBrief: nextSynced
               })
             });
           });
@@ -1850,10 +3058,74 @@
           if (key === "pages") {
             var hintEl = document.getElementById("plPagesHint");
             if (hintEl) hintEl.remove();
+            var syncedPagesEl = document.getElementById("plPagesSyncedBadge");
+            if (syncedPagesEl) syncedPagesEl.remove();
+          }
+          if (key === "maintenancePerMonth") {
+            var updatedPl = Est.normalizePriceList(State.getState().estimate.priceList);
+            var hrPreview = document.getElementById("hrMaintRatePreview");
+            if (hrPreview) {
+              var eff = Est.getEffectiveMaintenanceRate(updatedPl);
+              hrPreview.textContent =
+                Est.formatINR(eff) +
+                "/mo = " +
+                Est.formatINR(updatedPl.maintenanceMonths > 0 ? updatedPl.maintenanceMonths * eff : 0);
+            }
+            syncHourlyMaintenanceTableInPlace();
+            updateCostSummaryNumbers();
           }
           updatePackagePricesInPlace();
         });
+
+        if (key === "maintenancePerMonth") {
+          inp.addEventListener("blur", function () {
+            var curPl = Est.normalizePriceList(State.getState().estimate.priceList);
+            if (curPl.maintenanceMonths > 0 && curPl.maintenancePerMonth <= 0) {
+              var fallbackRate = Est.getEffectiveMaintenanceRate(curPl);
+              inp.value = String(fallbackRate);
+              State.setState(function (prev) {
+                var nextPl = Object.assign({}, Est.normalizePriceList(prev.estimate.priceList), {
+                  maintenancePerMonth: fallbackRate
+                });
+                return Object.assign({}, prev, {
+                  estimate: Object.assign({}, prev.estimate, {
+                    priceList: nextPl,
+                    lineItems: Est.syncMaintenanceLineItem(
+                      prev.estimate.lineItems,
+                      nextPl,
+                      prev.estimate.hourlyRate
+                    )
+                  })
+                });
+              });
+              syncHourlyMaintenanceTableInPlace();
+              updatePackagePricesInPlace();
+              updateCostSummaryNumbers();
+            }
+          });
+        }
       });
+
+    var maintRangeEl = document.getElementById("pl-maintenanceMonthsRange");
+    if (maintRangeEl) {
+      maintRangeEl.addEventListener("input", function () {
+        applyMaintenanceMonthsChange(maintRangeEl.value);
+      });
+    }
+
+    var hrMaintInputEl = document.getElementById("hr-maintenanceMonths");
+    if (hrMaintInputEl) {
+      hrMaintInputEl.addEventListener("input", function () {
+        applyMaintenanceMonthsChange(hrMaintInputEl.value);
+      });
+    }
+
+    var hrMaintRangeEl = document.getElementById("hr-maintenanceMonthsRange");
+    if (hrMaintRangeEl) {
+      hrMaintRangeEl.addEventListener("input", function () {
+        applyMaintenanceMonthsChange(hrMaintRangeEl.value);
+      });
+    }
 
     // Wire Rate card segmented pills with smooth in-place sliding pill transition
     els.costContent
@@ -1866,11 +3138,22 @@
           });
           if (!card) return;
           State.setState(function (prev) {
+            var nextMode = nextManualAdjMode(prev.estimate);
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
                 rateCard: card.id,
                 hourlyRate: card.rate,
+                priceAdjustmentMode: nextMode,
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                }),
                 lineItems: prev.estimate.lineItems.map(function (it) {
+                  if (it && it.source === "maintenance") {
+                    var fixedAmt = Number(it.amount) || 0;
+                    return Object.assign({}, it, {
+                      hours: fixedAmt > 0 ? Math.max(0.5, Math.round((fixedAmt / card.rate) * 10) / 10) : 0
+                    });
+                  }
                   if (typeof it.hours === "number" && it.hours > 0) {
                     return Object.assign({}, it, {
                       amount: Math.round(it.hours * card.rate)
@@ -1903,7 +3186,12 @@
             var amtInput = els.costContent.querySelector(
               '[data-est-amount="' + it.id + '"]'
             );
-            if (amtInput && typeof it.hours === "number" && it.hours > 0) {
+            var hrsInput = els.costContent.querySelector(
+              '[data-est-hours="' + it.id + '"]'
+            );
+            if (it.source === "maintenance") {
+              if (hrsInput) hrsInput.value = it.hours > 0 ? String(it.hours) : "";
+            } else if (amtInput && typeof it.hours === "number" && it.hours > 0) {
               amtInput.value = String(it.amount);
             }
           });
@@ -1917,10 +3205,21 @@
       .addEventListener("input", function (e) {
         var val = Math.max(0, Number(e.target.value) || 0);
         State.setState(function (prev) {
+          var nextMode = nextManualAdjMode(prev.estimate);
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
               hourlyRate: val,
+              priceAdjustmentMode: nextMode,
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                packageOrTier: true
+              }),
               lineItems: prev.estimate.lineItems.map(function (it) {
+                if (it && it.source === "maintenance") {
+                  var fixedAmt = Number(it.amount) || 0;
+                  return Object.assign({}, it, {
+                    hours: val > 0 && fixedAmt > 0 ? Math.max(0.5, Math.round((fixedAmt / val) * 10) / 10) : it.hours
+                  });
+                }
                 if (typeof it.hours === "number" && it.hours > 0 && val > 0) {
                   return Object.assign({}, it, {
                     amount: Math.round(it.hours * val)
@@ -1937,7 +3236,12 @@
           var amtInput = els.costContent.querySelector(
             '[data-est-amount="' + it.id + '"]'
           );
-          if (amtInput && typeof it.hours === "number" && it.hours > 0 && val > 0) {
+          var hrsInput = els.costContent.querySelector(
+            '[data-est-hours="' + it.id + '"]'
+          );
+          if (it.source === "maintenance") {
+            if (hrsInput) hrsInput.value = it.hours > 0 ? String(it.hours) : "";
+          } else if (amtInput && typeof it.hours === "number" && it.hours > 0 && val > 0) {
             amtInput.value = String(it.amount);
           }
         });
@@ -1956,10 +3260,15 @@
             return it.source !== "tier";
           });
           State.setState(function (prev) {
+            var nextMode = nextManualAdjMode(prev.estimate);
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
                 selectedTier: null,
-                lineItems: keptItems
+                lineItems: keptItems,
+                priceAdjustmentMode: nextMode,
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                })
               })
             });
           });
@@ -1970,13 +3279,19 @@
         var items = Est.buildLineItemsForTier(
           tierId,
           cur.confirmed,
-          cur.estimate.hourlyRate
+          cur.estimate.hourlyRate,
+          cur.estimate.priceList
         );
         State.setState(function (prev) {
+          var nextMode = nextManualAdjMode(prev.estimate);
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
               selectedTier: tierId,
-              lineItems: items
+              lineItems: items,
+              priceAdjustmentMode: nextMode,
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                packageOrTier: true
+              })
             })
           });
         });
@@ -2015,8 +3330,13 @@
       .addEventListener("click", function () {
         var curRate = Number(State.getState().estimate.hourlyRate) || 1000;
         State.setState(function (prev) {
+          var nextMode = nextManualAdjMode(prev.estimate);
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
+              priceAdjustmentMode: nextMode,
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                packageOrTier: true
+              }),
               lineItems: prev.estimate.lineItems.concat([
                 {
                   id: State.makeId("est"),
@@ -2033,16 +3353,24 @@
         renderCostView();
       });
 
-    // Row checkboxes, labels, hours, amounts, deletes
-    els.costContent
-      .querySelectorAll("[data-est-check]")
-      .forEach(function (cb) {
+    function wireHourlyTableRows() {
+      var host = document.getElementById("hourlyTableHost");
+      if (!host) return;
+
+      host.querySelectorAll("[data-est-check]").forEach(function (cb) {
         var id = cb.getAttribute("data-est-check");
         cb.addEventListener("change", function () {
           var inc = cb.checked;
+          var tierBadge = document.getElementById("hourlyTierSyncedBadge");
+          if (tierBadge) tierBadge.remove();
           State.setState(function (prev) {
+            var nextMode = nextManualAdjMode(prev.estimate);
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
+                priceAdjustmentMode: nextMode,
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                }),
                 lineItems: prev.estimate.lineItems.map(function (i) {
                   return i.id === id
                     ? Object.assign({}, i, { included: inc })
@@ -2051,23 +3379,24 @@
               })
             });
           });
-          var row = els.costContent.querySelector('[data-est-row="' + id + '"]');
+          var row = host.querySelector('[data-est-row="' + id + '"]');
           if (row) row.classList.toggle("excluded", !inc);
-          var lbl = els.costContent.querySelector('[data-est-label="' + id + '"]');
+          var lbl = host.querySelector('[data-est-label="' + id + '"]');
           if (lbl) lbl.classList.toggle("excluded", !inc);
           updateCostSummaryNumbers();
         });
       });
 
-    els.costContent
-      .querySelectorAll("[data-est-label]")
-      .forEach(function (input) {
+      host.querySelectorAll("[data-est-label]").forEach(function (input) {
         var id = input.getAttribute("data-est-label");
         input.addEventListener("input", function () {
           var val = input.value;
           State.setState(function (prev) {
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                }),
                 lineItems: prev.estimate.lineItems.map(function (i) {
                   return i.id === id ? Object.assign({}, i, { label: val }) : i;
                 })
@@ -2077,17 +3406,22 @@
         });
       });
 
-    els.costContent
-      .querySelectorAll("[data-est-hours]")
-      .forEach(function (input) {
+      host.querySelectorAll("[data-est-hours]").forEach(function (input) {
         var id = input.getAttribute("data-est-hours");
         input.addEventListener("input", function () {
           var hrs = Math.max(0, Number(input.value) || 0);
           var rate = Number(State.getState().estimate.hourlyRate) || 1000;
           var nextAmt = Math.round(hrs * rate);
+          var tierBadge = document.getElementById("hourlyTierSyncedBadge");
+          if (tierBadge) tierBadge.remove();
           State.setState(function (prev) {
+            var nextMode = nextManualAdjMode(prev.estimate);
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
+                priceAdjustmentMode: nextMode,
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                }),
                 lineItems: prev.estimate.lineItems.map(function (i) {
                   return i.id === id
                     ? Object.assign({}, i, { hours: hrs, amount: nextAmt })
@@ -2096,26 +3430,28 @@
               })
             });
           });
-          var amtInput = els.costContent.querySelector(
-            '[data-est-amount="' + id + '"]'
-          );
+          var amtInput = host.querySelector('[data-est-amount="' + id + '"]');
           if (amtInput) amtInput.value = nextAmt === 0 ? "" : String(nextAmt);
           updateCostSummaryNumbers();
         });
       });
 
-    els.costContent
-      .querySelectorAll("[data-est-amount]")
-      .forEach(function (input) {
+      host.querySelectorAll("[data-est-amount]").forEach(function (input) {
         var id = input.getAttribute("data-est-amount");
         input.addEventListener("input", function () {
           var amt = Math.max(0, Number(input.value) || 0);
           var rate = Number(State.getState().estimate.hourlyRate) || 1000;
-          var nextHrs =
-            rate > 0 ? Math.round((amt / rate) * 10) / 10 : 0;
+          var nextHrs = rate > 0 ? Math.round((amt / rate) * 10) / 10 : 0;
+          var tierBadge = document.getElementById("hourlyTierSyncedBadge");
+          if (tierBadge) tierBadge.remove();
           State.setState(function (prev) {
+            var nextMode = nextManualAdjMode(prev.estimate);
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
+                priceAdjustmentMode: nextMode,
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                }),
                 lineItems: prev.estimate.lineItems.map(function (i) {
                   return i.id === id
                     ? Object.assign({}, i, { amount: amt, hours: nextHrs })
@@ -2124,39 +3460,84 @@
               })
             });
           });
-          var hrsInput = els.costContent.querySelector(
-            '[data-est-hours="' + id + '"]'
-          );
+          var hrsInput = host.querySelector('[data-est-hours="' + id + '"]');
           if (hrsInput) hrsInput.value = nextHrs === 0 ? "" : String(nextHrs);
           updateCostSummaryNumbers();
         });
       });
 
-    els.costContent.querySelectorAll("[data-est-del]").forEach(function (btn) {
-      var id = btn.getAttribute("data-est-del");
-      btn.addEventListener("click", function () {
-        State.setState(function (prev) {
-          return Object.assign({}, prev, {
-            estimate: Object.assign({}, prev.estimate, {
-              lineItems: prev.estimate.lineItems.filter(function (i) {
-                return i.id !== id;
+      host.querySelectorAll("[data-est-del]").forEach(function (btn) {
+        var id = btn.getAttribute("data-est-del");
+        btn.addEventListener("click", function () {
+          State.setState(function (prev) {
+            var nextMode = nextManualAdjMode(prev.estimate);
+            return Object.assign({}, prev, {
+              estimate: Object.assign({}, prev.estimate, {
+                priceAdjustmentMode: nextMode,
+                manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                  packageOrTier: true
+                }),
+                lineItems: prev.estimate.lineItems.filter(function (i) {
+                  return i.id !== id;
+                })
               })
-            })
+            });
           });
+          renderCostView();
         });
-        renderCostView();
       });
-    });
+    }
 
+    // Row checkboxes, labels, hours, amounts, deletes
+    wireHourlyTableRows();
+
+
+    function applyHourlyDiscountManual(nextPct) {
+      var clamped = clampDiscountPct(nextPct);
+      State.setState(function (prev) {
+        return Object.assign({}, prev, {
+          estimate: Object.assign({}, prev.estimate, {
+            bargainMode: clamped > 0 ? true : prev.estimate.bargainMode,
+            discountPercent: clamped,
+            priceAdjustmentMode: "manual",
+            manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+              discount: true
+            })
+          })
+        });
+      });
+      var hrDiscInp = document.getElementById("hourlyDiscountPercentInput");
+      if (hrDiscInp && hrDiscInp !== document.activeElement) {
+        hrDiscInp.value = String(clamped);
+      }
+      var hrDiscRng = document.getElementById("hourlyDiscountRange");
+      if (hrDiscRng && hrDiscRng !== document.activeElement) {
+        hrDiscRng.value = String(Math.round(clamped));
+      }
+      els.costContent
+        .querySelectorAll("[data-discount]")
+        .forEach(function (b) {
+          b.classList.toggle(
+            "active",
+            Number(b.getAttribute("data-discount")) === clamped
+          );
+        });
+      updateCostSummaryNumbers();
+    }
 
     document
       .getElementById("bargainModeCb")
       .addEventListener("change", function (e) {
         var enabled = e.target.checked;
         State.setState(function (prev) {
+          var nextMode = nextManualAdjMode(prev.estimate);
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
-              bargainMode: enabled
+              bargainMode: enabled,
+              priceAdjustmentMode: nextMode,
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                discount: true
+              })
             })
           });
         });
@@ -2169,36 +3550,61 @@
       .querySelectorAll("[data-discount]")
       .forEach(function (btn) {
         btn.addEventListener("click", function () {
-          var pct = Number(btn.getAttribute("data-discount"));
-          State.setState(function (prev) {
-            return Object.assign({}, prev, {
-              estimate: Object.assign({}, prev.estimate, {
-                bargainMode: true,
-                discountPercent: pct
-              })
-            });
-          });
-          els.costContent
-            .querySelectorAll("[data-discount]")
-            .forEach(function (b) {
-              b.classList.toggle(
-                "active",
-                Number(b.getAttribute("data-discount")) === pct
-              );
-            });
-          updateCostSummaryNumbers();
+          applyHourlyDiscountManual(Number(btn.getAttribute("data-discount")));
         });
       });
+
+    var hrDiscInput = document.getElementById("hourlyDiscountPercentInput");
+    var hrDiscRange = document.getElementById("hourlyDiscountRange");
+    var hrDiscMinus = document.getElementById("hourlyDiscMinusBtn");
+    var hrDiscPlus = document.getElementById("hourlyDiscPlusBtn");
+    var resetHrDiscBtn = document.getElementById("resetHourlyDiscountBtn");
+
+    if (hrDiscInput) {
+      hrDiscInput.addEventListener("input", function () {
+        applyHourlyDiscountManual(hrDiscInput.value);
+      });
+    }
+    if (hrDiscRange) {
+      hrDiscRange.addEventListener("input", function () {
+        applyHourlyDiscountManual(hrDiscRange.value);
+      });
+    }
+    if (hrDiscMinus) {
+      hrDiscMinus.addEventListener("click", function () {
+        var curPct = Number(State.getState().estimate.discountPercent) || 0;
+        applyHourlyDiscountManual(Math.max(0, curPct - 1));
+      });
+    }
+    if (hrDiscPlus) {
+      hrDiscPlus.addEventListener("click", function () {
+        var curPct = Number(State.getState().estimate.discountPercent) || 0;
+        applyHourlyDiscountManual(Math.min(100, curPct + 1));
+      });
+    }
+    if (resetHrDiscBtn) {
+      resetHrDiscBtn.addEventListener("click", function () {
+        applyHourlyDiscountManual(0);
+      });
+    }
 
     var useBriefBtn = document.getElementById("useBriefBudgetBtn");
     if (useBriefBtn && detectedBudget !== null) {
       useBriefBtn.addEventListener("click", function () {
         var inp = document.getElementById("targetBudgetInput");
         if (inp) inp.value = String(detectedBudget);
+        var topBudgetInp = document.getElementById("clientBudgetBarInput");
+        if (topBudgetInp) topBudgetInp.value = String(detectedBudget);
         State.setState(function (prev) {
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
-              clientTargetBudget: String(detectedBudget)
+              clientTargetBudget: String(detectedBudget),
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                budget: false
+              }),
+              syncedFromBrief: Object.assign({}, prev.estimate.syncedFromBrief, {
+                budget: true
+              })
             })
           });
         });
@@ -2210,10 +3616,18 @@
     if (targetBudgetInput) {
       targetBudgetInput.addEventListener("input", function () {
         var val = targetBudgetInput.value;
+        var syncedBadge = document.getElementById("budgetSyncedBadge");
+        if (syncedBadge) syncedBadge.remove();
         State.setState(function (prev) {
           return Object.assign({}, prev, {
             estimate: Object.assign({}, prev.estimate, {
-              clientTargetBudget: val
+              clientTargetBudget: val,
+              manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
+                budget: true
+              }),
+              syncedFromBrief: Object.assign({}, prev.estimate.syncedFromBrief, {
+                budget: false
+              })
             })
           });
         });
@@ -2233,6 +3647,16 @@
           "Quote summary copied to clipboard!"
         );
       });
+
+    var exportHourlyBtn = document.getElementById("exportSowHourlyBtn");
+    if (exportHourlyBtn) {
+      exportHourlyBtn.addEventListener("click", handleExportSowPdf);
+    }
+
+    var invoiceHourlyBtn = document.getElementById("downloadInvoiceHourlyBtn");
+    if (invoiceHourlyBtn) {
+      invoiceHourlyBtn.addEventListener("click", handleDownloadInvoicePdf);
+    }
   }
 
   // ---------- TAB 3: FREELANCER WORK CALENDAR ----------
@@ -3079,6 +4503,147 @@
     }
   }
 
+  function applyStitchedState(prev, baselineSnap, nextThread, stitched, keepCalOnSame, keepOverridesOnSame) {
+    var latest = stitched.latest;
+    var diffs = stitched.diffs || [];
+    var prevEst = prev.estimate || {};
+
+    // Always clear previous manual lock flags on brief review / thread re-audit
+    // and re-sync Cost Estimate strictly: Step A (pages) -> Step B (maintenance) -> Step C (subtotal) -> Step D (discount %).
+    var freshOverrides = {
+      pages: false,
+      maintenanceMonths: false,
+      packageOrTier: false,
+      discount: false,
+      budget: false
+    };
+
+    var urgency = Urgency.evaluateUrgency(
+      stitched.stitchedText,
+      latest.missing,
+      prev.urgency.manualFlag,
+      prev.urgency.pulseKey
+    );
+
+    var nextCalendarEvents = keepCalOnSame ? prev.calendarEvents : [];
+    var prevPl = Est.normalizePriceList(prevEst.priceList);
+
+    // Step A: pageCount
+    var nextPages = latest.pageCount;
+    var nextPagesInferred = latest.pagesInferred;
+
+    // Step B: maintenanceMonths
+    var nextMaintMonths = latest.maintenanceMonths;
+    var nextMaintInferred = latest.maintenanceInferred;
+
+    var nextPl = Object.assign({}, prevPl, {
+      pages: nextPages,
+      pagesInferred: nextPagesInferred,
+      maintenanceMonths: nextMaintMonths,
+      maintenanceMonthsInferred: nextMaintInferred
+    });
+
+    var nextSyncedPages = !nextPagesInferred;
+    var nextSyncedMaint = !nextMaintInferred;
+
+    // Step C & D: Subtotal -> clientBudget discount %
+    var detectedBudget = latest.budgetNumber;
+    var nextClientBudget =
+      detectedBudget !== null ? String(detectedBudget) : "";
+    var nextSyncedBudget = detectedBudget !== null;
+
+    var nextSelectedPackage = "standard";
+    var nextSelectedTier = null;
+    var nextLineItems = [];
+    var nextBargainMode = false;
+    var nextDiscountPercent = 0;
+    var nextPriceAdjustmentMode = "none";
+
+    if (detectedBudget !== null) {
+      var pkgFit = computePackagesBudgetFit(nextPl, detectedBudget);
+      nextSelectedPackage = pkgFit.chosen;
+
+      var hourlyFit = computeHourlyTierFit(
+        detectedBudget,
+        latest.confirmed,
+        prevEst.hourlyRate,
+        nextPl
+      );
+      nextSelectedTier = hourlyFit.selectedTier;
+      nextLineItems = hourlyFit.lineItems;
+
+      var activeModeFit =
+        prevEst.costMode === "hourly" ? hourlyFit : pkgFit;
+
+      nextDiscountPercent = activeModeFit.discountPercent;
+      nextBargainMode = activeModeFit.discountPercent > 0;
+      nextPriceAdjustmentMode = "auto";
+      budgetAdjustFeedback = activeModeFit.feedback;
+    } else if (!nextMaintInferred || !nextPagesInferred) {
+      nextSelectedPackage = "standard";
+      nextSelectedTier = !nextPagesInferred
+        ? Est.recommendTierForPages(nextPages)
+        : "standard";
+      nextLineItems = Est.buildLineItemsForTier(
+        nextSelectedTier,
+        latest.confirmed,
+        prevEst.hourlyRate,
+        nextPl
+      );
+      budgetAdjustFeedback = null;
+    } else {
+      nextSelectedPackage = "standard";
+      nextSelectedTier = null;
+      nextLineItems = Est.syncMaintenanceLineItem(
+        Est.extractConfirmedBriefLineItems(latest.confirmed),
+        nextPl,
+        prevEst.hourlyRate
+      );
+      budgetAdjustFeedback = null;
+    }
+
+    var dl = latest.detectedDeadline || null;
+
+    return Object.assign({}, prev, {
+      rawText: stitched.stitchedText,
+      analyzed: true,
+      parserMode: latest.parserMode,
+      readinessScore: latest.readinessScore,
+      readinessLabel: latest.readinessLabel,
+      confirmed: latest.confirmed,
+      unclear: latest.unclear,
+      missing: latest.missing,
+      reviewOverrides: keepOverridesOnSame ? prev.reviewOverrides || {} : {},
+      draftFields: latest.draftFields,
+      deliverables: latest.deliverables,
+      questions: latest.questions,
+      urgency: urgency,
+      estimate: Object.assign({}, prevEst, {
+        selectedPackage: nextSelectedPackage,
+        selectedTier: nextSelectedTier,
+        priceList: nextPl,
+        lineItems: nextLineItems,
+        bargainMode: nextBargainMode,
+        discountPercent: nextDiscountPercent,
+        priceAdjustmentMode: nextPriceAdjustmentMode,
+        includeBuffer: false,
+        clientTargetBudget: nextClientBudget,
+        manualOverrides: freshOverrides,
+        syncedFromBrief: {
+          pages: nextSyncedPages,
+          budget: nextSyncedBudget,
+          maintenanceMonths: nextSyncedMaint
+        }
+      }),
+      calendarEvents: nextCalendarEvents,
+      autoDetectedDeadlineIso: dl ? dl.isoDate : null,
+      autoDetectedDeadlinePhrase: dl ? dl.rawPhrase : null,
+      messageThread: nextThread,
+      baselineSnapshot: baselineSnap,
+      scopeDiffs: diffs
+    });
+  }
+
   function runAnalysis(textToAnalyze) {
     var trimmed = (textToAnalyze || "").trim();
     if (!trimmed) {
@@ -3092,82 +4657,212 @@
 
     Parser.analyzeRequest(trimmed)
       .then(function (result) {
-        var detectedDeadline = result.detectedDeadline || null;
-        var detectedBudget =
-          typeof result.budgetNumber === "number" && result.budgetNumber > 0
-            ? Math.round(result.budgetNumber)
-            : Est.parseDetectedBudget(result.draftFields.budget);
-        var detectedPages = Est.detectPageCount(trimmed);
-        budgetAdjustFeedback = null;
+        var baselineSnap = Diff.buildSnapshotFromResult(trimmed, result, Est, Cal);
+        var baselineMsg = {
+          id: State.makeId("msg"),
+          index: 1,
+          role: "baseline",
+          text: trimmed,
+          timestampIso: new Date().toISOString(),
+          snapshot: baselineSnap
+        };
+        var nextThread = [baselineMsg];
+        var stitched = Diff.stitchThread(baselineSnap, nextThread, Est, Cal);
+
+        isFollowUpOpen = false;
+        followUpDraftText = "";
+        followUpVoiceErrorMsg = "";
+        followUpVoiceBadgeText = "";
 
         State.setState(function (prev) {
-          var urgency = Urgency.evaluateUrgency(
-            trimmed,
-            result.missing,
-            prev.urgency.manualFlag,
-            prev.urgency.pulseKey
-          );
-
-          var nextLineItems = prev.estimate.selectedTier
-            ? Est.buildLineItemsForTier(
-                prev.estimate.selectedTier,
-                result.confirmed,
-                prev.estimate.hourlyRate
-              )
-            : Est.extractConfirmedBriefLineItems(result.confirmed);
-
           var sameRequest = prev.rawText.trim() === trimmed && prev.analyzed;
-          var nextCalendarEvents = sameRequest ? prev.calendarEvents : [];
-          var prevPl = Est.normalizePriceList(prev.estimate.priceList);
-          var nextPl = sameRequest
-            ? prevPl
-            : Object.assign({}, prevPl, {
-                pages: detectedPages.count,
-                pagesInferred: detectedPages.inferred
-              });
-
-          return Object.assign({}, prev, {
-            rawText: trimmed,
-            analyzed: true,
-            parserMode: result.parserMode,
-            readinessScore: result.readinessScore,
-            readinessLabel: result.readinessLabel,
-            confirmed: result.confirmed,
-            unclear: result.unclear,
-            missing: result.missing,
-            reviewOverrides: sameRequest ? prev.reviewOverrides || {} : {},
-            draftFields: result.draftFields,
-            deliverables: result.deliverables,
-            questions: result.questions,
-            urgency: urgency,
-            estimate: Object.assign({}, prev.estimate, {
-              priceList: nextPl,
-              lineItems: nextLineItems,
-              includeBuffer: false,
-              clientTargetBudget:
-                detectedBudget !== null
-                  ? String(detectedBudget)
-                  : sameRequest
-                    ? prev.estimate.clientTargetBudget
-                    : ""
-            }),
-            calendarEvents: nextCalendarEvents,
-            autoDetectedDeadlineIso: detectedDeadline
-              ? detectedDeadline.isoDate
-              : null,
-            autoDetectedDeadlinePhrase: detectedDeadline
-              ? detectedDeadline.rawPhrase
-              : null
-          });
+          return applyStitchedState(
+            prev,
+            baselineSnap,
+            nextThread,
+            stitched,
+            sameRequest,
+            sameRequest
+          );
         });
 
-        showToast("Brief reviewed.");
+        showToast("Brief reviewed & saved as Original Request.");
       })
       .finally(function () {
         isAnalyzing = false;
         renderAll();
       });
   }
+
+  function appendFollowUpMessage(followUpRawText) {
+    var trimmed = (followUpRawText || "").trim();
+    if (!trimmed) {
+      showToast("Enter or record a follow-up message first.");
+      return;
+    }
+
+    isFollowUpSubmitting = true;
+    renderThreadAndDiffPanel(State.getState());
+
+    Parser.analyzeRequest(trimmed)
+      .then(function (fuResult) {
+        var cur = State.getState();
+        var existingThread =
+          Array.isArray(cur.messageThread) && cur.messageThread.length > 0
+            ? cur.messageThread.slice()
+            : [
+                {
+                  id: State.makeId("msg"),
+                  index: 1,
+                  role: "baseline",
+                  text: cur.rawText || "",
+                  timestampIso: new Date().toISOString(),
+                  snapshot:
+                    cur.baselineSnapshot ||
+                    Diff.buildSnapshotFromResult(cur.rawText || "", cur, Est, Cal)
+                }
+              ];
+
+        var baselineSnap =
+          cur.baselineSnapshot || existingThread[0].snapshot;
+        var fuSnap = Diff.buildSnapshotFromResult(trimmed, fuResult, Est, Cal);
+        var nextMsg = {
+          id: State.makeId("msg"),
+          index: existingThread.length + 1,
+          role: "followup",
+          text: trimmed,
+          timestampIso: new Date().toISOString(),
+          snapshot: fuSnap
+        };
+        var nextThread = existingThread.concat([nextMsg]);
+        var stitched = Diff.stitchThread(baselineSnap, nextThread, Est, Cal);
+
+        followUpDraftText = "";
+        isFollowUpOpen = false;
+        followUpVoiceErrorMsg = "";
+
+        State.setState(function (prev) {
+          return applyStitchedState(
+            prev,
+            baselineSnap,
+            nextThread,
+            stitched,
+            true,
+            false
+          );
+        });
+
+        var diffCount = (stitched.diffs || []).length;
+        showToast(
+          diffCount > 0
+            ? "Follow-up added (" + diffCount + (diffCount === 1 ? " scope change detected)." : " scope changes detected).")
+            : "Client follow-up added to thread."
+        );
+      })
+      .finally(function () {
+        isFollowUpSubmitting = false;
+        renderAll();
+      });
+  }
+
+  function deleteThreadFollowUp(msgId) {
+    if (!msgId) return;
+    var cur = State.getState();
+    var existing = Array.isArray(cur.messageThread) ? cur.messageThread : [];
+    if (existing.length <= 1) return;
+
+    var filtered = existing
+      .filter(function (m, idx) {
+        return idx === 0 || m.id !== msgId;
+      })
+      .map(function (m, idx) {
+        return Object.assign({}, m, { index: idx + 1 });
+      });
+
+    var baselineSnap =
+      cur.baselineSnapshot || (filtered[0] && filtered[0].snapshot);
+    var stitched = Diff.stitchThread(baselineSnap, filtered, Est, Cal);
+
+    State.setState(function (prev) {
+      return applyStitchedState(
+        prev,
+        baselineSnap,
+        filtered,
+        stitched,
+        true,
+        false
+      );
+    });
+    renderAll();
+    showToast("Removed follow-up message and re-audited thread.");
+  }
+
+  function resetThreadToBaseline() {
+    var cur = State.getState();
+    var existing = Array.isArray(cur.messageThread) ? cur.messageThread : [];
+    if (existing.length <= 1) return;
+
+    var baseOnly = [Object.assign({}, existing[0], { index: 1 })];
+    var baselineSnap = cur.baselineSnapshot || baseOnly[0].snapshot;
+    var stitched = Diff.stitchThread(baselineSnap, baseOnly, Est, Cal);
+
+    isFollowUpOpen = false;
+    followUpDraftText = "";
+    followUpVoiceErrorMsg = "";
+    followUpVoiceBadgeText = "";
+
+    State.setState(function (prev) {
+      return applyStitchedState(
+        prev,
+        baselineSnap,
+        baseOnly,
+        stitched,
+        true,
+        false
+      );
+    });
+    renderAll();
+    showToast("Cleared follow-ups and reverted to original request.");
+  }
+
+  function applyFollowUpVoiceText(result) {
+    var spoken = result && result.text ? String(result.text).trim() : "";
+    if (!spoken) {
+      followUpVoiceErrorMsg = "No spoken words were detected in the audio.";
+      return;
+    }
+    followUpDraftText = followUpDraftText
+      ? followUpDraftText.trim() + "\n" + spoken
+      : spoken;
+    if (result.badgeLabel) {
+      followUpVoiceBadgeText = result.badgeLabel;
+    }
+    followUpVoiceErrorMsg = "";
+    var fuInp = document.getElementById("followUpInput");
+    if (fuInp) {
+      fuInp.value = followUpDraftText;
+    }
+  }
+
+  var followUpVoiceRecorder = Voice
+    ? Voice.createRecorderController({
+        onTick: function (seconds) {
+          followUpRecordSeconds = seconds;
+          var btn = document.getElementById("followUpRecordBtn");
+          if (btn && followUpVoiceRecorder && followUpVoiceRecorder.isRecording()) {
+            var timerEl = btn.querySelector(".voice-rec-timer");
+            if (timerEl) {
+              timerEl.textContent = Voice.formatTimer(seconds);
+            }
+          }
+        },
+        onUnexpectedError: function (err) {
+          followUpVoiceErrorMsg =
+            (err && err.message) || "Recording stopped unexpectedly.";
+          renderThreadAndDiffPanel(State.getState());
+        }
+      })
+    : null;
 
   function loadSample(key) {
     if (!key || !State.SAMPLE_PRESETS[key]) return;
@@ -3191,6 +4886,19 @@
   });
 
   els.newBriefBtn.addEventListener("click", function () {
+    if (voiceRecorder && voiceRecorder.isRecording()) {
+      voiceRecorder.cancel();
+    }
+    if (followUpVoiceRecorder && followUpVoiceRecorder.isRecording()) {
+      followUpVoiceRecorder.cancel();
+    }
+    isFollowUpOpen = false;
+    followUpDraftText = "";
+    followUpVoiceErrorMsg = "";
+    followUpVoiceBadgeText = "";
+    resetVoiceButtons();
+    clearVoiceError();
+    hideVoiceStatusBadge();
     State.resetState();
     budgetAdjustFeedback = null;
     selectedCalendarDate = Cal.getTodayIso();
@@ -3200,6 +4908,177 @@
     els.rawInput.focus();
     showToast("Started a new brief.");
   });
+
+  // ---------- VOICE INPUT & AUDIO TRANSCRIPTION ----------
+
+  var isTranscribing = false;
+  var defaultRecordBtnHtml = els.recordVoiceBtn ? els.recordVoiceBtn.innerHTML : "";
+  var defaultUploadBtnHtml = els.uploadAudioBtn ? els.uploadAudioBtn.innerHTML : "";
+
+  function showVoiceError(msg) {
+    if (!els.voiceInlineError) return;
+    els.voiceInlineError.textContent = msg || "Voice transcription failed.";
+    els.voiceInlineError.classList.remove("hidden");
+  }
+
+  function clearVoiceError() {
+    if (!els.voiceInlineError) return;
+    els.voiceInlineError.textContent = "";
+    els.voiceInlineError.classList.add("hidden");
+  }
+
+  function showVoiceStatusBadge(label) {
+    if (!els.voiceStatusBadge || !label) return;
+    els.voiceStatusBadge.textContent = label;
+    els.voiceStatusBadge.classList.remove("hidden");
+  }
+
+  function hideVoiceStatusBadge() {
+    if (!els.voiceStatusBadge) return;
+    els.voiceStatusBadge.textContent = "";
+    els.voiceStatusBadge.classList.add("hidden");
+  }
+
+  function setRecordingButtonState(seconds) {
+    if (!els.recordVoiceBtn) return;
+    var timerText = Voice ? Voice.formatTimer(seconds) : "00:00";
+    els.recordVoiceBtn.classList.add("recording");
+    els.recordVoiceBtn.setAttribute("aria-pressed", "true");
+    els.recordVoiceBtn.innerHTML =
+      '<span class="voice-rec-dot" aria-hidden="true"></span>' +
+      "<span>Stop &amp; Transcribe</span>" +
+      '<span class="voice-rec-timer">' +
+      esc(timerText) +
+      "</span>";
+    if (els.uploadAudioBtn) els.uploadAudioBtn.disabled = true;
+  }
+
+  function resetVoiceButtons() {
+    if (els.recordVoiceBtn) {
+      els.recordVoiceBtn.classList.remove("recording");
+      els.recordVoiceBtn.setAttribute("aria-pressed", "false");
+      els.recordVoiceBtn.disabled = false;
+      els.recordVoiceBtn.innerHTML = defaultRecordBtnHtml;
+    }
+    if (els.uploadAudioBtn) {
+      els.uploadAudioBtn.disabled = false;
+      els.uploadAudioBtn.innerHTML = defaultUploadBtnHtml;
+    }
+  }
+
+  function applyTranscribedText(result) {
+    var spoken = result && result.text ? String(result.text).trim() : "";
+    if (!spoken) {
+      showVoiceError("No spoken words were detected in the audio.");
+      return;
+    }
+
+    var existing = (els.rawInput.value || "").trim();
+    var combined = existing ? existing + "\n" + spoken : spoken;
+    els.rawInput.value = combined;
+    els.rawInput.dispatchEvent(new Event("input"));
+
+    if (result.badgeLabel) {
+      showVoiceStatusBadge(result.badgeLabel);
+    }
+    clearVoiceError();
+    runAnalysis(combined);
+  }
+
+  var voiceRecorder = Voice
+    ? Voice.createRecorderController({
+        onTick: function (seconds) {
+          if (voiceRecorder && voiceRecorder.isRecording()) {
+            setRecordingButtonState(seconds);
+          }
+        },
+        onUnexpectedError: function (err) {
+          resetVoiceButtons();
+          showVoiceError((err && err.message) || "Recording stopped unexpectedly.");
+        }
+      })
+    : null;
+
+  if (els.recordVoiceBtn && voiceRecorder) {
+    els.recordVoiceBtn.addEventListener("click", function () {
+      if (isTranscribing) return;
+      clearVoiceError();
+
+      if (!voiceRecorder.isRecording()) {
+        els.recordVoiceBtn.disabled = true;
+        voiceRecorder
+          .start()
+          .then(function () {
+            els.recordVoiceBtn.disabled = false;
+            setRecordingButtonState(0);
+          })
+          .catch(function (err) {
+            resetVoiceButtons();
+            showVoiceError((err && err.message) || "Could not start recording.");
+          });
+      } else {
+        isTranscribing = true;
+        els.recordVoiceBtn.disabled = true;
+        els.recordVoiceBtn.classList.remove("recording");
+        els.recordVoiceBtn.setAttribute("aria-pressed", "false");
+        els.recordVoiceBtn.innerHTML = "<span>Transcribing…</span>";
+
+        voiceRecorder
+          .stop()
+          .then(function (result) {
+            applyTranscribedText(result);
+          })
+          .catch(function (err) {
+            showVoiceError(
+              (err && err.message) || "Could not transcribe recording."
+            );
+          })
+          .finally(function () {
+            isTranscribing = false;
+            resetVoiceButtons();
+          });
+      }
+    });
+  }
+
+  if (els.uploadAudioBtn && els.audioUploadInput && Voice) {
+    els.uploadAudioBtn.addEventListener("click", function () {
+      if (isTranscribing || (voiceRecorder && voiceRecorder.isRecording())) return;
+      clearVoiceError();
+      els.audioUploadInput.value = "";
+      els.audioUploadInput.click();
+    });
+
+    els.audioUploadInput.addEventListener("change", function () {
+      var file = els.audioUploadInput.files && els.audioUploadInput.files[0];
+      if (!file) return;
+
+      var validationErr = Voice.validateAudioFile(file);
+      if (validationErr) {
+        showVoiceError(validationErr);
+        return;
+      }
+
+      isTranscribing = true;
+      if (els.recordVoiceBtn) els.recordVoiceBtn.disabled = true;
+      els.uploadAudioBtn.disabled = true;
+      els.uploadAudioBtn.innerHTML = "<span>Transcribing…</span>";
+
+      Voice.transcribeAudioBlob(file, file.name)
+        .then(function (result) {
+          applyTranscribedText(result);
+        })
+        .catch(function (err) {
+          showVoiceError(
+            (err && err.message) || "Could not transcribe the uploaded audio file."
+          );
+        })
+        .finally(function () {
+          isTranscribing = false;
+          resetVoiceButtons();
+        });
+    });
+  }
 
   // Live urgency scan on paste/typing
   els.rawInput.addEventListener("input", function () {

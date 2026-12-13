@@ -56,30 +56,33 @@
     maintenancePerMonth: 500,
     pages: 3,
     pagesInferred: true,
-    maintenanceMonths: 12
+    maintenanceMonths: 12,
+    maintenanceMonthsInferred: true
   };
+
+  var DEFAULT_FALLBACK_MAINTENANCE_RATE = 1500;
 
   var PACKAGE_PLANS = [
     {
       id: "standard",
       name: "Standard",
-      subtitle: "Design only",
+      subtitle: "Design & post-launch maintenance",
       includes: {
         design: true,
         backend: false,
         domainHosting: false,
-        maintenance: false
+        maintenance: true
       }
     },
     {
       id: "medium",
       name: "Medium",
-      subtitle: "Design and backend",
+      subtitle: "Design, backend & maintenance",
       includes: {
         design: true,
         backend: true,
         domainHosting: false,
-        maintenance: false
+        maintenance: true
       }
     },
     {
@@ -107,48 +110,328 @@
       backend: Math.round(num(src.backend, 10000)),
       domainHosting: Math.round(num(src.domainHosting, 3000)),
       maintenancePerMonth: Math.round(num(src.maintenancePerMonth, 500)),
-      pages: Math.max(1, Math.round(num(src.pages, 3))),
+      pages: Math.max(1, Math.min(50, Math.round(num(src.pages, 3)))),
       pagesInferred: Boolean(src.pagesInferred),
-      maintenanceMonths: Math.max(0, Math.round(num(src.maintenanceMonths, 12)))
+      maintenanceMonths: Math.max(
+        0,
+        Math.min(60, Math.round(num(src.maintenanceMonths, 12)))
+      ),
+      maintenanceMonthsInferred:
+        src.maintenanceMonthsInferred !== undefined
+          ? Boolean(src.maintenanceMonthsInferred)
+          : true
     };
   }
 
-  function detectPageCount(rawText) {
-    var text = String(rawText || "");
-    if (!text) return { count: 3, inferred: true };
-    var match = text.match(/\b(\d{1,2})\s*(?:-\s*)?pages?\b/i);
+  function getEffectiveMaintenanceRate(rawPriceList) {
+    var pl = normalizePriceList(rawPriceList);
+    return pl.maintenancePerMonth > 0
+      ? pl.maintenancePerMonth
+      : DEFAULT_FALLBACK_MAINTENANCE_RATE;
+  }
+
+  function formatMaintenanceLabel(months, monthlyRate) {
+    var safeMonths = Math.max(0, Math.round(Number(months) || 0));
+    var safeRate =
+      Number(monthlyRate) > 0
+        ? Math.round(Number(monthlyRate))
+        : DEFAULT_FALLBACK_MAINTENANCE_RATE;
+    var monthWord = safeMonths === 1 ? "month" : "months";
+    return (
+      "Post-Launch Maintenance (" +
+      safeMonths +
+      " " +
+      monthWord +
+      " × " +
+      formatINR(safeRate) +
+      "/mo)"
+    );
+  }
+
+  var WORD_NUMBERS = {
+    single: 1,
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+    nine: 9,
+    ten: 10,
+    eleven: 11,
+    twelve: 12
+  };
+
+  function detectPageCountInText(text) {
+    var chunk = String(text || "");
+    if (!chunk) return null;
+
+    var rangeMatch = chunk.match(
+      /\b\d{1,2}\s*(?:[-–]|to)\s*(\d{1,2})\s*(?:-\s*)?(?:pages?|screens?)\b/i
+    );
+    if (rangeMatch) {
+      var upper = parseInt(rangeMatch[1], 10);
+      if (Number.isFinite(upper) && upper >= 1 && upper <= 50) {
+        return { count: upper, inferred: false };
+      }
+    }
+
+    var match = chunk.match(/\b(\d{1,2})\s*(?:-\s*)?(?:pages?|screens?)\b/i);
     if (match) {
       var n = parseInt(match[1], 10);
       if (Number.isFinite(n) && n >= 1 && n <= 50) {
         return { count: n, inferred: false };
       }
     }
-    if (/\bsingle[\s-]page\b|\bone[\s-]page\b|\blanding\s+page\b/i.test(text)) {
+
+    var wordMatch = chunk.match(
+      /\b(single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\s-]+(?:pages?|screens?)\b/i
+    );
+    if (wordMatch) {
+      var mapped = WORD_NUMBERS[wordMatch[1].toLowerCase()];
+      if (mapped) {
+        return { count: mapped, inferred: false };
+      }
+    }
+
+    if (/\blanding\s+page\b/i.test(chunk)) {
       return { count: 1, inferred: false };
     }
+
+    return null;
+  }
+
+  function detectPageCount(rawText, extraScopeText) {
+    var fromRaw = detectPageCountInText(rawText);
+    if (fromRaw) return fromRaw;
+    var fromExtra = detectPageCountInText(extraScopeText);
+    if (fromExtra) return fromExtra;
     return { count: 3, inferred: true };
+  }
+
+  function recommendTierForPages(pageCount) {
+    var n = Number(pageCount);
+    if (!Number.isFinite(n) || n <= 2) return "starter";
+    if (n <= 6) return "standard";
+    return "custom";
+  }
+
+  var MAINT_NUMBERS = {
+    a: 1,
+    an: 1,
+    single: 1,
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+    nine: 9,
+    ten: 10,
+    eleven: 11,
+    twelve: 12,
+    eighteen: 18,
+    twenty: 20,
+    "twenty-four": 24,
+    ek: 1,
+    do: 2,
+    du: 2,
+    dui: 2,
+    teen: 3,
+    tin: 3,
+    char: 4,
+    chhar: 4,
+    paanch: 5,
+    pach: 5,
+    panch: 5,
+    chhe: 6,
+    che: 6,
+    choy: 6,
+    saat: 7,
+    sat: 7,
+    aath: 8,
+    aat: 8,
+    nau: 9,
+    noy: 9,
+    das: 10,
+    dosh: 10,
+    barah: 12,
+    bara: 12,
+    baro: 12
+  };
+
+  function parseMaintNumberToken(tok) {
+    if (!tok) return null;
+    var clean = String(tok).trim().toLowerCase();
+    if (/^\d+(?:\.\d+)?$/.test(clean)) {
+      var val = parseFloat(clean);
+      return Number.isFinite(val) ? val : null;
+    }
+    return Object.prototype.hasOwnProperty.call(MAINT_NUMBERS, clean)
+      ? MAINT_NUMBERS[clean]
+      : null;
+  }
+
+  function isYearUnit(unitTok) {
+    return /^(?:years?|yrs?|saal|sal|barsa|bochor(?:er)?|bachor(?:er)?)$/i.test(
+      String(unitTok || "").trim()
+    );
+  }
+
+  function detectMaintenanceMonthsInText(text) {
+    var chunk = String(text || "");
+    if (!chunk) return null;
+
+    var numWords = Object.keys(MAINT_NUMBERS)
+      .map(function (k) {
+        return k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      })
+      .join("|");
+    var numRe = "(\\d+(?:\\.\\d+)?|" + numWords + ")";
+    var monthUnitRe =
+      "(?:months?|mos?|mths?|mahin(?:a|e|o)|maheen(?:a|e|o)|maas(?:er|her|h)?|mas(?:er|her|h)?)";
+    var yearUnitRe = "(?:years?|yrs?|saal|sal|barsa|bochor(?:er)?|bachor(?:er)?)";
+    var unitRe = "(" + monthUnitRe + "|" + yearUnitRe + ")";
+    var contextRe =
+      "(?:maintenance|support|amc|post[-\\s]?launch(?:\\s+support)?|retainer|upkeep|care|after[-\\s]?care|bug[-\\s]?fix(?:es|ing)?)";
+    var preConnectorRe =
+      "(?:ka|ki|ke|of|for|er|jonno|jonyo|free|post[-\\s]?launch|full|website|web|site|app|tech|technical|ongoing|monthly|yearly|annual|bug|updates|and)";
+    var postConnectorRe =
+      "(?:for|of|free|upto|up\\s+to|period|duration|is|ka|ki|ke\\s+liye|er|jonno|jonyo|about|around|valid|included|and|support|maintenance)";
+
+    // Pattern 1: Duration before support/maintenance keyword (e.g. "3 months maintenance", "6 mahine ka support", "1 year AMC", "2 maser support")
+    var beforePattern = new RegExp(
+      "\\b" +
+        numRe +
+        "\\s*-?\\s*" +
+        unitRe +
+        "(?:\\s+" +
+        preConnectorRe +
+        "){0,4}\\s+" +
+        contextRe +
+        "\\b",
+      "i"
+    );
+    var m1 = chunk.match(beforePattern);
+    if (m1) {
+      var n1 = parseMaintNumberToken(m1[1]);
+      if (n1 !== null && n1 >= 0) {
+        var months1 = Math.round(n1 * (isYearUnit(m1[2]) ? 12 : 1));
+        return {
+          months: Math.max(0, Math.min(60, months1)),
+          inferred: false,
+          phrase: m1[0].trim()
+        };
+      }
+    }
+
+    // Pattern 2: Support/maintenance keyword before duration (e.g. "free support for 2 months", "maintenance: 6 months")
+    var afterPattern = new RegExp(
+      "\\b" +
+        contextRe +
+        "(?:\\s*[:\\-–]\\s*|\\s+)" +
+        "(?:" +
+        postConnectorRe +
+        "\\s+){0,4}" +
+        numRe +
+        "\\s*-?\\s*" +
+        unitRe +
+        "\\b",
+      "i"
+    );
+    var m2 = chunk.match(afterPattern);
+    if (m2) {
+      var n2 = parseMaintNumberToken(m2[1]);
+      if (n2 !== null && n2 >= 0) {
+        var months2 = Math.round(n2 * (isYearUnit(m2[2]) ? 12 : 1));
+        return {
+          months: Math.max(0, Math.min(60, months2)),
+          inferred: false,
+          phrase: m2[0].trim()
+        };
+      }
+    }
+
+    // Pattern 3: "annual AMC" / "yearly maintenance"
+    var annualMatch = chunk.match(
+      new RegExp(
+        "\\b(annual|yearly)(?:\\s+(?:website|app|tech|technical))?\\s+" +
+          contextRe +
+          "\\b",
+        "i"
+      )
+    );
+    if (annualMatch) {
+      return {
+        months: 12,
+        inferred: false,
+        phrase: annualMatch[0].trim()
+      };
+    }
+
+    // Pattern 4: Explicit "no maintenance" / "without maintenance"
+    var noMaintMatch = chunk.match(
+      /\b(?:no|without)\s+(?:post[-\s]?launch\s+)?(?:maintenance|amc)\b/i
+    );
+    if (noMaintMatch) {
+      return {
+        months: 0,
+        inferred: false,
+        phrase: noMaintMatch[0].trim()
+      };
+    }
+
+    return null;
+  }
+
+  function detectMaintenanceMonths(rawText, extraText) {
+    var fromRaw = detectMaintenanceMonthsInText(rawText);
+    if (fromRaw) return fromRaw;
+    var fromExtra = detectMaintenanceMonthsInText(extraText);
+    if (fromExtra) return fromExtra;
+    return { months: 12, inferred: true, phrase: null };
   }
 
   function calculatePackagePrices(rawPriceList) {
     var pl = normalizePriceList(rawPriceList);
+    var effectiveMaintRate = getEffectiveMaintenanceRate(pl);
     var designTotal = pl.designBase + pl.perPage * pl.pages;
     var backendTotal = pl.backend;
     var domainTotal = pl.domainHosting;
-    var maintenanceTotal = pl.maintenancePerMonth * pl.maintenanceMonths;
+    var maintenanceTotal =
+      pl.maintenanceMonths > 0 ? effectiveMaintRate * pl.maintenanceMonths : 0;
 
     return {
       priceList: pl,
+      effectiveMaintRate: effectiveMaintRate,
       designTotal: designTotal,
       backendTotal: backendTotal,
       domainTotal: domainTotal,
       maintenanceTotal: maintenanceTotal,
-      standard: designTotal,
-      medium: designTotal + backendTotal,
+      standard: designTotal + maintenanceTotal,
+      medium: designTotal + backendTotal + maintenanceTotal,
       premium: designTotal + backendTotal + domainTotal + maintenanceTotal
     };
   }
 
-  function getPackageBreakdown(planId, rawPriceList) {
+  function calculateDiscountPercentForBudget(subtotal, clientBudget) {
+    var sub = Number(subtotal);
+    var target = Number(clientBudget);
+    if (!Number.isFinite(sub) || sub <= 0 || !Number.isFinite(target) || target <= 0) {
+      return 0;
+    }
+    if (target >= sub) {
+      return 0;
+    }
+    var pct = Math.round(((sub - target) / sub) * 100);
+    return Math.max(0, Math.min(100, pct));
+  }
+
+  function getPackageBreakdown(planId, rawPriceList, adjOpts) {
     var calc = calculatePackagePrices(rawPriceList);
     var pl = calc.priceList;
     var plan = PACKAGE_PLANS.find(function (p) {
@@ -158,6 +441,9 @@
       return {
         plan: null,
         items: [],
+        subtotal: 0,
+        discountPercent: 0,
+        discountAmount: 0,
         total: 0,
         payments: { start: 0, approval: 0, delivery: 0 },
         calc: calc
@@ -165,7 +451,6 @@
     }
 
     var pageWord = pl.pages === 1 ? "page" : "pages";
-    var monthWord = pl.maintenanceMonths === 1 ? "month" : "months";
     var items = [];
 
     if (plan.includes.design) {
@@ -189,19 +474,25 @@
         amount: calc.domainTotal
       });
     }
-    if (plan.includes.maintenance) {
+    if (plan.includes.maintenance && pl.maintenanceMonths > 0) {
       items.push({
-        title: "Maintenance (" + pl.maintenanceMonths + " " + monthWord + ")",
-        subtitle:
-          formatINR(pl.maintenancePerMonth) +
-          "/mo for updates, backups, and minor fixes",
+        title: formatMaintenanceLabel(pl.maintenanceMonths, calc.effectiveMaintRate),
+        subtitle: "Updates, security backups, and post-launch support",
         amount: calc.maintenanceTotal
       });
     }
 
-    var total = items.reduce(function (sum, it) {
+    var subtotal = items.reduce(function (sum, it) {
       return sum + it.amount;
     }, 0);
+
+    var opts = adjOpts || {};
+    var rawDisc = Number(opts.discountPercent);
+    var discountPercent = Number.isFinite(rawDisc)
+      ? Math.max(0, Math.min(100, Math.round(rawDisc * 10) / 10))
+      : 0;
+    var discountAmount = Math.round(subtotal * (discountPercent / 100));
+    var total = Math.max(0, subtotal - discountAmount);
     var start = Math.round(total * 0.4);
     var approval = Math.round(total * 0.3);
     var delivery = Math.max(0, total - start - approval);
@@ -209,6 +500,9 @@
     return {
       plan: plan,
       items: items,
+      subtotal: subtotal,
+      discountPercent: discountPercent,
+      discountAmount: discountAmount,
       total: total,
       payments: {
         start: start,
@@ -222,7 +516,7 @@
   function buildPackageQuoteSummary(state) {
     var estimate = state.estimate || {};
     var draftFields = state.draftFields || {};
-    var bd = getPackageBreakdown(estimate.selectedPackage, estimate.priceList);
+    var bd = getPackageBreakdown(estimate.selectedPackage, estimate.priceList, estimate);
     var lines = [
       "# Project Quote — BriefReady",
       "Project: " + (draftFields.projectType || "To be confirmed"),
@@ -238,6 +532,12 @@
       bd.items.forEach(function (it) {
         lines.push("- " + it.title + ": " + formatINR(it.amount));
       });
+      lines.push("", "- Subtotal: " + formatINR(bd.subtotal));
+      if (bd.discountPercent > 0) {
+        lines.push(
+          "- Discount (" + bd.discountPercent + "%): -" + formatINR(bd.discountAmount)
+        );
+      }
       lines.push(
         "",
         "**Total: " + formatINR(bd.total) + "**",
@@ -270,21 +570,151 @@
     return "₹" + safe.toLocaleString("en-IN");
   }
 
+  var NEGOTIATION_KEYWORDS_RE =
+    /\b(?:adjust|negotiate|discount|reduce|lower|stretch|flexible|kam\s+karke|thoda\s+kam|thoda\s+adjust|kom\s+kore|komiye|mein\s+ho\s+jayega|me\s+ho\s+jayega|mein\s+kar\s+do|kar\s+do|te\s+hobe|make\s+it|can\s+you\s+do\s+(?:it\s+)?(?:for|in|at)|best\s+price|final\s+price)\b/i;
+
+  function detectPriceAdjustmentRequest(rawText) {
+    var str = String(rawText || "").trim();
+    if (!str || /to be confirmed/i.test(str)) {
+      return { amount: null, phrase: null, isNegotiation: false };
+    }
+
+    var isNeg = NEGOTIATION_KEYWORDS_RE.test(str);
+
+    // 1. Explicit negotiation/adjustment phrase with currency, k/lakh, or bare number (e.g. "adjust the price to 25k", "can you adjust to 20000", "thoda kam karke 18k mein ho jayega?")
+    var negAmountRe =
+      /\b((?:adjust(?:\s+(?:the\s+)?(?:price|cost|quote|estimate|budget|amount|total))?\s*(?:down\s+)?(?:to|at|for|around|near)|reduce(?:\s+(?:the\s+)?(?:price|cost|quote|budget))?\s+(?:to|at)|make\s+it|keep\s+it\s+(?:at|under|within)|discount(?:\s+it)?\s+to|final\s+(?:price|amount|quote)\s*(?:of|at|is|:)?|thoda\s+kam\s+karke|kam\s+karke|kom\s+kore|can\s+you\s+do\s+(?:it\s+)?(?:for|in|at)|within|under|max(?:imum)?)\s+(?:about\s+|around\s+|approx\.?\s*)?(?:[₹$€£]\s*|rs\.?\s*|inr\s*|usd\s*)?(\d[\d,]*(?:\.\d+)?)\s*(lakhs?|lacs?|k)?(?:\s*(?:mein\s+ho\s+jayega|me\s+ho\s+jayega|mein\s+kar\s+do|te\s+hobe|me|mein))?)/i;
+    var nm = str.match(negAmountRe);
+    if (nm) {
+      var rawN = parseFloat(nm[2].replace(/,/g, ""));
+      var unit = (nm[3] || "").toLowerCase();
+      if (Number.isFinite(rawN) && rawN > 0) {
+        var mult = unit === "k" ? 1000 : /^lac|lakh/.test(unit) ? 100000 : 1;
+        var scaled = Math.round(rawN * mult);
+        if (scaled >= 500) {
+          return {
+            amount: scaled,
+            phrase: nm[1].trim(),
+            isNegotiation: true
+          };
+        }
+      }
+    }
+
+    // 2. Number followed directly by Hinglish/Bengali pricing closing phrase ("18k mein ho jayega", "18000 mein kar do", "15000 te hobe")
+    var suffixNegRe =
+      /((?:[₹$€£]\s*|rs\.?\s*|inr\s*|usd\s*)?(\d[\d,]*(?:\.\d+)?)\s*(lakhs?|lacs?|k)?\s*(?:mein\s+ho\s+jayega|me\s+ho\s+jayega|mein\s+ho\s+sakta|mein\s+kar\s+do|kar\s+dijiye|te\s+hobe|te\s+parben))\b/i;
+    var snm = str.match(suffixNegRe);
+    if (snm) {
+      var rawSn = parseFloat(snm[2].replace(/,/g, ""));
+      var sUnit = (snm[3] || "").toLowerCase();
+      if (Number.isFinite(rawSn) && rawSn > 0) {
+        var sMult = sUnit === "k" ? 1000 : /^lac|lakh/.test(sUnit) ? 100000 : 1;
+        var sScaled = Math.round(rawSn * sMult);
+        if (sScaled >= 500) {
+          return {
+            amount: sScaled,
+            phrase: snm[1].trim(),
+            isNegotiation: true
+          };
+        }
+      }
+    }
+
+    var parsedAmt = parseDetectedBudget(str);
+    return {
+      amount: parsedAmt,
+      phrase: null,
+      isNegotiation: isNeg
+    };
+  }
+
   function parseDetectedBudget(budgetText) {
-    if (!budgetText || /to be confirmed/i.test(budgetText)) return null;
-    var match = budgetText.match(/[₹$€£]\s?(\d[\d,]*(?:\.\d+)?)\s*(k)?/i);
-    if (!match) return null;
-    var rawNum = parseFloat(match[1].replace(/,/g, ""));
-    if (!Number.isFinite(rawNum) || rawNum <= 0) return null;
-    var multiplier = match[2] ? 1000 : 1;
-    return Math.round(rawNum * multiplier);
+    var str = String(budgetText || "").trim();
+    if (!str || /to be confirmed/i.test(str)) return null;
+
+    var lakhMatch = str.match(
+      /(?:^|[\s,(~])(?:budget(?:\s+(?:is|of|around|about|approx\.?|max|under))?\s*[:\-]?\s*)?(?:[₹$€£]|rs\.?|inr|usd)?\s*(\d[\d,]*(?:\.\d+)?)\s*(?:lakhs?|lacs?)\b/i
+    );
+    if (lakhMatch) {
+      var lakhNum = parseFloat(lakhMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(lakhNum) && lakhNum > 0) {
+        return Math.round(lakhNum * 100000);
+      }
+    }
+
+    var kMatch = str.match(
+      /(?:^|[\s,(~])(?:budget(?:\s+(?:is|of|around|about|approx\.?|max|under))?\s*[:\-]?\s*)?(?:[₹$€£]|rs\.?|inr|usd)?\s*(\d[\d,]*(?:\.\d+)?)\s*k\b/i
+    );
+    if (kMatch) {
+      var kNum = parseFloat(kMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(kNum) && kNum > 0) {
+        return Math.round(kNum * 1000);
+      }
+    }
+
+    var curMatch = str.match(
+      /(?:[₹$€£]|\b(?:rs\.?|rupees?|inr|usd))\s*(\d[\d,]*(?:\.\d+)?)\b/i
+    );
+    if (curMatch) {
+      var curNum = parseFloat(curMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(curNum) && curNum > 0) {
+        return Math.round(curNum);
+      }
+    }
+
+    var suffixCurMatch = str.match(
+      /\b(\d[\d,]*(?:\.\d+)?)\s*(?:rupees?|inr|rs\.?|usd|dollars?)\b/i
+    );
+    if (suffixCurMatch) {
+      var sCurNum = parseFloat(suffixCurMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(sCurNum) && sCurNum > 0) {
+        return Math.round(sCurNum);
+      }
+    }
+
+    var labeledMatch = str.match(
+      /\bbudget(?:\s+(?:is|of|around|about|approx\.?|max|under))?\s*[:\-]?\s*(\d[\d,]*(?:\.\d+)?)\b/i
+    );
+    if (labeledMatch) {
+      var lblNum = parseFloat(labeledMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(lblNum) && lblNum > 0) {
+        return Math.round(lblNum);
+      }
+    }
+
+    var adjMatch = str.match(
+      /\b(?:adjust(?:\s+(?:the\s+)?(?:price|cost|quote|estimate|budget|amount|total))?\s*(?:down\s+)?(?:to|at|for|around|near)|reduce(?:\s+(?:the\s+)?(?:price|cost|quote|budget))?\s+(?:to|at)|make\s+it|discount(?:\s+it)?\s+to|final\s+(?:price|amount|quote)\s*(?:of|at|is|:)?|kam\s+karke|kom\s+kore)\s+(?:about\s+|around\s+|approx\.?\s*)?(\d{3,}[\d,]*(?:\.\d+)?)\b/i
+    );
+    if (adjMatch) {
+      var adjNum = parseFloat(adjMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(adjNum) && adjNum > 0) {
+        return Math.round(adjNum);
+      }
+    }
+
+    var bareMatch = str.match(
+      /^(?:around|about|approx\.?|under|max|~)?\s*(\d{3,}[\d,]*(?:\.\d+)?)\s*$/i
+    );
+    if (bareMatch) {
+      var bareNum = parseFloat(bareMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(bareNum) && bareNum > 0) {
+        return Math.round(bareNum);
+      }
+    }
+
+    return null;
   }
 
   function extractConfirmedBriefLineItems(confirmed) {
     var makeId = global.BriefState.makeId;
     return (confirmed || [])
       .filter(function (c) {
-        return c.label !== "Budget" && c.label !== "Target Deadline";
+        return (
+          c.label !== "Budget" &&
+          c.label !== "Target Deadline" &&
+          !/maintenance|support/i.test(c.label || "")
+        );
       })
       .map(function (c) {
         return {
@@ -298,7 +728,56 @@
       });
   }
 
-  function buildLineItemsForTier(tierId, confirmed, hourlyRate) {
+  function syncMaintenanceLineItem(lineItems, rawPriceList, hourlyRate) {
+    var items = Array.isArray(lineItems) ? lineItems.slice() : [];
+    var pl = normalizePriceList(rawPriceList);
+    var months = pl.maintenanceMonths;
+    var monthlyRate = getEffectiveMaintenanceRate(pl);
+    var rate = Number(hourlyRate) > 0 ? Number(hourlyRate) : 1000;
+    var makeId = global.BriefState && global.BriefState.makeId ? global.BriefState.makeId : function (p) {
+      return (p || "est") + "_maint";
+    };
+
+    if (months <= 0) {
+      return items.filter(function (it) {
+        return !it || it.source !== "maintenance";
+      });
+    }
+
+    var amt = Math.round(months * monthlyRate);
+    var hrs = Math.max(0.5, Math.round((amt / rate) * 10) / 10);
+    var label = formatMaintenanceLabel(months, monthlyRate);
+    var updated = false;
+
+    var next = items.map(function (it) {
+      if (it && it.source === "maintenance" && !updated) {
+        updated = true;
+        return Object.assign({}, it, {
+          label: label,
+          hours: hrs,
+          amount: amt,
+          included: true,
+          source: "maintenance"
+        });
+      }
+      return it;
+    });
+
+    if (!updated) {
+      next.push({
+        id: makeId("est"),
+        label: label,
+        hours: hrs,
+        amount: amt,
+        included: true,
+        source: "maintenance"
+      });
+    }
+
+    return next;
+  }
+
+  function buildLineItemsForTier(tierId, confirmed, hourlyRate, rawPriceList) {
     var makeId = global.BriefState.makeId;
     var preset = SERVICE_TIERS.find(function (t) {
       return t.id === tierId;
@@ -318,7 +797,11 @@
     });
 
     var briefItems = extractConfirmedBriefLineItems(confirmed);
-    return briefItems.concat(tierItems);
+    var combined = briefItems.concat(tierItems);
+    if (rawPriceList) {
+      return syncMaintenanceLineItem(combined, rawPriceList, rate);
+    }
+    return combined;
   }
 
   function calculateEstimateTotals(estimate, missingCount) {
@@ -352,11 +835,10 @@
     var bufferAmount = 0;
     var grossTotal = baseSubtotal;
 
-    var rawDiscount =
-      estimate && estimate.bargainMode !== false
-        ? Number(estimate.discountPercent) || 0
-        : 0;
-    var discountPercent = Math.max(0, Math.min(50, rawDiscount));
+    var rawDiscount = estimate ? Number(estimate.discountPercent) : 0;
+    var discountPercent = Number.isFinite(rawDiscount)
+      ? Math.max(0, Math.min(100, Math.round(rawDiscount * 10) / 10))
+      : 0;
     var discountAmount = Math.round(grossTotal * (discountPercent / 100));
     var finalTotal = Math.max(0, grossTotal - discountAmount);
 
@@ -505,14 +987,12 @@
     lines.push(
       "",
       "## Estimate Breakdown",
-      "- Base Deliverables Subtotal: " + formatINR(totals.baseSubtotal)
+      "- Subtotal: " + formatINR(totals.baseSubtotal)
     );
-
 
     if (totals.discountPercent > 0) {
       lines.push(
-        "- Gross Estimate: " + formatINR(totals.grossTotal),
-        "- Negotiation Discount (" +
+        "- Discount (" +
           totals.discountPercent +
           "%): -" +
           formatINR(totals.discountAmount)
@@ -520,7 +1000,7 @@
     }
 
     lines.push(
-      "- **Estimated Total (Bargain Price): " + formatINR(totals.finalTotal) + "**"
+      "- **Total (Final Price): " + formatINR(totals.finalTotal) + "**"
     );
 
     if (gapInfo) {
@@ -546,12 +1026,19 @@
     UNCONFIRMED_BUFFER_RATE: UNCONFIRMED_BUFFER_RATE,
     formatINR: formatINR,
     parseDetectedBudget: parseDetectedBudget,
+    detectPriceAdjustmentRequest: detectPriceAdjustmentRequest,
     detectPageCount: detectPageCount,
+    detectMaintenanceMonths: detectMaintenanceMonths,
+    recommendTierForPages: recommendTierForPages,
     normalizePriceList: normalizePriceList,
+    getEffectiveMaintenanceRate: getEffectiveMaintenanceRate,
+    formatMaintenanceLabel: formatMaintenanceLabel,
     calculatePackagePrices: calculatePackagePrices,
+    calculateDiscountPercentForBudget: calculateDiscountPercentForBudget,
     getPackageBreakdown: getPackageBreakdown,
     buildPackageQuoteSummary: buildPackageQuoteSummary,
     extractConfirmedBriefLineItems: extractConfirmedBriefLineItems,
+    syncMaintenanceLineItem: syncMaintenanceLineItem,
     buildLineItemsForTier: buildLineItemsForTier,
     calculateEstimateTotals: calculateEstimateTotals,
     analyzeBudgetGap: analyzeBudgetGap,

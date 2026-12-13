@@ -61,7 +61,8 @@
       maintenancePerMonth: 500,
       pages: 3,
       pagesInferred: true,
-      maintenanceMonths: 12
+      maintenanceMonths: 12,
+      maintenanceMonthsInferred: true
     };
   }
 
@@ -77,7 +78,20 @@
       lineItems: [],
       includeBuffer: false,
       discountPercent: 0,
-      clientTargetBudget: ""
+      priceAdjustmentMode: "none",
+      clientTargetBudget: "",
+      manualOverrides: {
+        pages: false,
+        maintenanceMonths: false,
+        packageOrTier: false,
+        discount: false,
+        budget: false
+      },
+      syncedFromBrief: {
+        pages: false,
+        budget: false,
+        maintenanceMonths: false
+      }
     };
   }
 
@@ -110,7 +124,11 @@
       calendarEvents: [],
       calendarMonth: getCurrentMonthKey(),
       autoDetectedDeadlineIso: null,
-      autoDetectedDeadlinePhrase: null
+      autoDetectedDeadlinePhrase: null,
+      // Upgrade 3: Multi-Message Thread Stitching & Scope-Creep Diff Log
+      messageThread: [],
+      baselineSnapshot: null,
+      scopeDiffs: []
     };
   }
 
@@ -195,6 +213,29 @@
       estimate.lineItems = Array.isArray(estimate.lineItems)
         ? estimate.lineItems
         : [];
+      var rawPct = Number(estimate.discountPercent);
+      estimate.discountPercent = Number.isFinite(rawPct)
+        ? Math.max(0, Math.min(100, Math.round(rawPct)))
+        : 0;
+      delete estimate.packageAdjustmentAmount;
+      delete estimate.hourlyAdjustmentAmount;
+      delete estimate.customFinalPrice;
+      estimate.priceAdjustmentMode =
+        estimate.priceAdjustmentMode === "auto" ||
+        estimate.priceAdjustmentMode === "manual"
+          ? estimate.priceAdjustmentMode
+          : "none";
+      estimate.manualOverrides = Object.assign(
+        {},
+        empty.estimate.manualOverrides,
+        (parsed.estimate && parsed.estimate.manualOverrides) || {}
+      );
+      delete estimate.manualOverrides.priceAdjustment;
+      estimate.syncedFromBrief = Object.assign(
+        {},
+        empty.estimate.syncedFromBrief,
+        (parsed.estimate && parsed.estimate.syncedFromBrief) || {}
+      );
 
       return Object.assign({}, empty, parsed, {
         draftFields: Object.assign(
@@ -218,7 +259,17 @@
         autoDetectedDeadlinePhrase:
           typeof parsed.autoDetectedDeadlinePhrase === "string"
             ? parsed.autoDetectedDeadlinePhrase
-            : null
+            : null,
+        messageThread: Array.isArray(parsed.messageThread)
+          ? parsed.messageThread.filter(function (m) {
+              return m && typeof m === "object" && typeof m.text === "string";
+            })
+          : [],
+        baselineSnapshot:
+          parsed.baselineSnapshot && typeof parsed.baselineSnapshot === "object"
+            ? parsed.baselineSnapshot
+            : null,
+        scopeDiffs: Array.isArray(parsed.scopeDiffs) ? parsed.scopeDiffs : []
       });
     } catch (err) {
       return empty;

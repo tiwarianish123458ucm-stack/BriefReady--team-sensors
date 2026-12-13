@@ -109,9 +109,9 @@
 
     var pillarsConfirmed = 0;
 
-    // 1. Scope / Pages
+    // 1. Scope / Pages / Screens
     var pageCountMatch = text.match(
-      /\b(\d+\s*-?\s*page[s]?\s*(?:portfolio\s*)?(?:site|website)?(?:\s*\([^)]+\))?)/i
+      /\b((?:\d+(?:\s*[-–]\s*\d+)?|single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*-?\s*(?:page[s]?|screen[s]?)\s*(?:portfolio\s*)?(?:site|website|app)?(?:\s*\([^)]+\))?)/i
     );
     var websiteForMatch = text.match(
       /\b((?:website|site|app)\s+for\s+(?:my|our)\s+[a-z0-9\s]+?)(?=\s+(?:asap|by|should|keep|built|\.|,|$))/i
@@ -231,19 +231,49 @@
       reason: "No acceptance criteria, hosting/deployment target, or sign-off process was stated."
     });
 
-    // Budget (tracked in Missing Decisions & Draft Brief)
-    var budgetMatch = extractQuote(
-      text,
-      /\b(?:budget\s+is\s+)?(?:around\s+)?[₹$€£]\s?\d[\d,]*(?:\.\d+)?k?\b/i
+    // Budget / Price Adjustment Request (tracked in Confirmed / Missing Decisions & Draft Brief)
+    var budgetRegexMatch = text.match(
+      /(?:^|[\s,(])((?:(?:budget(?:\s+(?:is|of|around|about|approx\.?|under|max))?|around|about|approx\.?|under|max)\s+)?(?:[₹$€£]\s?\d[\d,]*(?:\.\d+)?\s*(?:lakhs?|lacs?|k)?|\d[\d,]*(?:\.\d+)?\s*(?:lakhs?|lacs?|k|rupees?|inr|rs\.?|usd|dollars?)|(?:rs\.?|rupees?|inr|usd)\s?\d[\d,]*(?:\.\d+)?(?:\s*(?:lakhs?|lacs?|k))?)|(?:budget(?:\s+(?:is|of|around|about|approx\.?|under|max))?)\s+\d[\d,]*(?:\.\d+)?)(?=$|[\s.,;!?)\]])/i
     );
+    var adjDetected =
+      global.BriefEstimator && global.BriefEstimator.detectPriceAdjustmentRequest
+        ? global.BriefEstimator.detectPriceAdjustmentRequest(text)
+        : { amount: null, phrase: null, isNegotiation: false };
+    var budgetMatch = budgetRegexMatch ? budgetRegexMatch[1].trim() : null;
+    if (!budgetMatch && adjDetected.phrase) {
+      budgetMatch = adjDetected.phrase;
+    }
+    var budgetNumber =
+      budgetMatch && global.BriefEstimator
+        ? global.BriefEstimator.parseDetectedBudget(budgetMatch)
+        : null;
+    if (budgetNumber === null && adjDetected.amount !== null) {
+      budgetNumber = adjDetected.amount;
+    }
     var budgetValue = "To be confirmed";
     if (budgetMatch) {
       confirmed.push({ label: "Budget", value: budgetMatch, quote: budgetMatch });
       budgetValue = budgetMatch;
+    } else if (budgetNumber !== null) {
+      budgetValue = global.BriefEstimator.formatINR(budgetNumber);
     } else {
       missing.push({
         item: "Budget range",
         reason: "No budget or pricing expectation was stated."
+      });
+    }
+
+    // Post-launch Maintenance / Support duration (English / Hinglish / Bengali)
+    var maintInfo =
+      global.BriefEstimator && global.BriefEstimator.detectMaintenanceMonths
+        ? global.BriefEstimator.detectMaintenanceMonths(text)
+        : { months: 12, inferred: true, phrase: null };
+    if (!maintInfo.inferred && maintInfo.phrase) {
+      var maintMonthWord = maintInfo.months === 1 ? "month" : "months";
+      confirmed.push({
+        label: "Maintenance / Support",
+        value: maintInfo.months + " " + maintMonthWord,
+        quote: maintInfo.phrase
       });
     }
 
@@ -365,6 +395,9 @@
       },
       deliverables: deliverables,
       questions: questions.slice(0, 5),
+      budgetNumber: budgetNumber,
+      isNegotiationRequest: Boolean(adjDetected.isNegotiation),
+      maintenanceMonths: !maintInfo.inferred ? maintInfo.months : null,
       detectedDeadline: detectedDeadline
     };
   }
@@ -518,6 +551,11 @@
       }
     }
 
+    var aiAdjDetected =
+      global.BriefEstimator && global.BriefEstimator.detectPriceAdjustmentRequest
+        ? global.BriefEstimator.detectPriceAdjustmentRequest(text)
+        : { amount: null, phrase: null, isNegotiation: false };
+
     var budgetNumber = null;
     if (
       typeof rawPayload.budgetNumber === "number" &&
@@ -525,6 +563,41 @@
       rawPayload.budgetNumber > 0
     ) {
       budgetNumber = Math.round(rawPayload.budgetNumber);
+    } else if (global.BriefEstimator) {
+      budgetNumber = global.BriefEstimator.parseDetectedBudget(draftFields.budget);
+      if (budgetNumber === null) {
+        for (var ci = 0; ci < confirmed.length; ci++) {
+          if (/budget/i.test(confirmed[ci].label)) {
+            budgetNumber = global.BriefEstimator.parseDetectedBudget(
+              confirmed[ci].value || confirmed[ci].quote
+            );
+            if (budgetNumber !== null) break;
+          }
+        }
+      }
+      if (budgetNumber === null && aiAdjDetected.amount !== null) {
+        budgetNumber = aiAdjDetected.amount;
+      }
+    }
+
+    var maintenanceMonths = null;
+    if (
+      typeof rawPayload.maintenanceMonths === "number" &&
+      Number.isFinite(rawPayload.maintenanceMonths) &&
+      rawPayload.maintenanceMonths >= 0
+    ) {
+      maintenanceMonths = Math.max(
+        0,
+        Math.min(60, Math.round(rawPayload.maintenanceMonths))
+      );
+    } else if (
+      global.BriefEstimator &&
+      global.BriefEstimator.detectMaintenanceMonths
+    ) {
+      var aiMaint = global.BriefEstimator.detectMaintenanceMonths(text);
+      if (!aiMaint.inferred) {
+        maintenanceMonths = aiMaint.months;
+      }
     }
 
     var deliverables = [];
@@ -595,13 +668,15 @@
       deliverables: deliverables,
       questions: questions.slice(0, 5),
       budgetNumber: budgetNumber,
+      isNegotiationRequest: Boolean(aiAdjDetected.isNegotiation),
+      maintenanceMonths: maintenanceMonths,
       detectedDeadline: detectedDeadline
     };
   }
 
   /**
-   * Calls the server-side `/api/analyze` route (Gemini `gemini-2.5-flash` primary,
-   * Groq `llama-3.3-70b-versatile` secondary). Immediately falls back to
+   * Calls the server-side `/api/analyze` route (Gemini `gemini-3.5-flash-lite` primary,
+   * Groq `openai/gpt-oss-120b` secondary). Immediately falls back to
    * `runOfflineParser(rawText)` when opened via `file://`, if no API key is configured,
    * or on network error / timeout.
    */

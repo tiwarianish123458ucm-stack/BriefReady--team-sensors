@@ -91,7 +91,37 @@
             placeholder="Paste an email, WhatsApp message, or DM from your client…"
           ></textarea>
 
-          <div class="intake-footer intake-footer-end">
+          <div id="voiceInlineError" class="voice-inline-error hidden" role="alert"></div>
+
+          <div class="intake-footer">
+            <div class="intake-voice-toolbar">
+              <button
+                type="button"
+                id="recordVoiceBtn"
+                class="btn voice-btn"
+                aria-pressed="false"
+                title="Record a voice brief using Groq Whisper or Browser Speech fallback"
+              >
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+                <span>Record Voice</span>
+              </button>
+              <button
+                type="button"
+                id="uploadAudioBtn"
+                class="btn voice-btn"
+                title="Upload a client audio note (.mp3, .wav, .m4a, .ogg, .webm)"
+              >
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                <span>Upload Audio</span>
+              </button>
+              <input
+                type="file"
+                id="audioUploadInput"
+                class="hidden"
+                accept=".mp3,.wav,.m4a,.ogg,.webm,audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/webm"
+              />
+              <span id="voiceStatusBadge" class="voice-status-badge hidden" aria-live="polite"></span>
+            </div>
             <div class="intake-controls">
               <button
                 type="button"
@@ -147,6 +177,9 @@
           </div>
         </div>
 
+        <!-- Follow-Up Thread & Scope-Creep Diff Log Host (rendered when analyzed) -->
+        <div id="threadDiffHost" class="hidden"></div>
+
         <!-- Side-by-Side Results Grid -->
         <div id="briefResultsGrid" class="results-grid hidden"></div>
       </section>
@@ -191,11 +224,15 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
     <!-- Plain static scripts (no type="module") — works directly via file:// -->
+    <script src="js/vendor/jspdf.umd.min.js"></script>
     <script src="js/state.js"></script>
     <script src="js/calendar.js"></script>
     <script src="js/parser.js"></script>
     <script src="js/urgency.js"></script>
     <script src="js/estimator.js"></script>
+    <script src="js/diff.js"></script>
+    <script src="js/pdf.js"></script>
+    <script src="js/voice.js"></script>
     <script src="js/app.js"></script>
   </body>
 </html>
