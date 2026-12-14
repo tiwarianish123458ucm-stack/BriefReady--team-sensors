@@ -180,6 +180,8 @@
     return {
       costMode: "packages",
       selectedPackage: "standard",
+      recommendedPackage: "standard",
+      packageCapabilityReason: "",
       priceList: createDefaultPriceList(),
       selectedTier: null,
       rateCard: "freelancer",
@@ -314,6 +316,17 @@
       ) {
         estimate.selectedPackage = "standard";
       }
+      if (
+        estimate.recommendedPackage !== "standard" &&
+        estimate.recommendedPackage !== "medium" &&
+        estimate.recommendedPackage !== "premium"
+      ) {
+        estimate.recommendedPackage = "standard";
+      }
+      estimate.packageCapabilityReason =
+        typeof estimate.packageCapabilityReason === "string"
+          ? estimate.packageCapabilityReason
+          : "";
       estimate.priceList = Object.assign(
         {},
         createDefaultPriceList(),

@@ -144,8 +144,16 @@
    */
   function resolvePageUpdate(currentCount, currentInferred, followUpText, followUpSnap) {
     var txt = String(followUpText || "");
+    var pageWordRe = "(?:pages?|pges?|pagse|paegs|pge|screens?|screns?|scren)";
     var totalMatch = txt.match(
-      /\b(?:total(?:\s+of)?|now|make\s+it|expanded\s+to|updated\s+to)\s+(\d{1,2})\s*(?:-\s*)?(?:pages?|screens?)\b|\b(\d{1,2})\s*(?:-\s*)?(?:pages?|screens?)\s*(?:total|in\s+total|altogether)\b/i
+      new RegExp(
+        "\\b(?:total(?:\\s+of)?|now|make\\s+it|expanded\\s+to|updated\\s+to)\\s+(\\d{1,2})\\s*(?:-\\s*)?" +
+          pageWordRe +
+          "\\b|\\b(\\d{1,2})\\s*(?:-\\s*)?" +
+          pageWordRe +
+          "\\s*(?:total|in\\s+total|altogether)\\b",
+        "i"
+      )
     );
     if (totalMatch) {
       var totN = parseInt(totalMatch[1] || totalMatch[2], 10);
@@ -159,7 +167,14 @@
     }
 
     var addMatch = txt.match(
-      /(?:\+\s*(\d{1,2})\s*(?:more\s+|extra\s+|additional\s+)?(?:pages?|screens?)|\b(?:add|added|adding|include|plus|another|with)\s+(\d{1,2})\s*(?:more|extra|additional|new)?\s*(?:pages?|screens?))\b/i
+      new RegExp(
+        "(?:\\+\\s*(\\d{1,2})\\s*(?:more\\s+|extra\\s+|additional\\s+)?" +
+          pageWordRe +
+          "|\\b(?:add|added|adding|include|plus|another|with)\\s+(\\d{1,2})\\s*(?:more|extra|additional|new)?\\s*" +
+          pageWordRe +
+          ")\\b",
+        "i"
+      )
     );
     if (addMatch) {
       var delta = parseInt(addMatch[1] || addMatch[2], 10);
@@ -174,7 +189,14 @@
 
     if (followUpSnap && !followUpSnap.pagesInferred) {
       var explicitMatch = txt.match(
-        /\b(\d{1,2}\s*(?:-\s*)?(?:pages?|screens?)|(?:single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\s-]+(?:pages?|screens?)|landing\s+page)\b/i
+        new RegExp(
+          "\\b(\\d{1,2}\\s*(?:-\\s*)?" +
+            pageWordRe +
+            "|(?:single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\\s-]+" +
+            pageWordRe +
+            "|landing\\s+(?:page|pge|pagse|paegs))\\b",
+          "i"
+        )
       );
       return {
         count: followUpSnap.pageCount,
@@ -302,6 +324,30 @@
       if (!alreadyCovered) {
         pushUnique(noun, km[0].trim());
       }
+    }
+
+    // Typo-tolerant capability scan (e.g. "bakend", "databse", "doman", "hostng", "ecomerce", "paymnt")
+    if (
+      global.BriefParser &&
+      typeof global.BriefParser.detectScopeCapabilities === "function"
+    ) {
+      var fuCaps = global.BriefParser.detectScopeCapabilities(txt);
+      fuCaps.backendMatches.concat(fuCaps.domainHostingMatches).forEach(function (cap) {
+        var capLower = cap.label.toLowerCase();
+        var quoteLower = (cap.quote || "").toLowerCase();
+        var covered = additions.some(function (a) {
+          var al = a.label.toLowerCase();
+          var aq = (a.quote || "").toLowerCase();
+          return (
+            al.indexOf(capLower) !== -1 ||
+            capLower.indexOf(al) !== -1 ||
+            (quoteLower && (al.indexOf(quoteLower) !== -1 || aq.indexOf(quoteLower) !== -1))
+          );
+        });
+        if (!covered) {
+          pushUnique(cap.label, cap.quote);
+        }
+      });
     }
 
     return additions;

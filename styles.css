@@ -1495,6 +1495,14 @@ textarea {
   border-color: var(--ink);
 }
 
+.pkg-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .pkg-name {
   margin: 0;
   font-size: 1.05rem;
@@ -1503,8 +1511,23 @@ textarea {
   color: var(--ink);
 }
 
+.pkg-rec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
 .pkg-sub {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-size: 0.8rem;
   color: var(--ink-muted);
 }

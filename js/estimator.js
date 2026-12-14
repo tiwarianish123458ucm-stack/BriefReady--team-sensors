@@ -205,8 +205,13 @@
     var chunk = String(text || "");
     if (!chunk) return null;
 
+    var pageUnitRe = "(?:pages?|pges?|pagse|paegs|pge|screens?|screns?|scren)";
+
     var rangeMatch = chunk.match(
-      /\b\d{1,2}\s*(?:[-–]|to)\s*(\d{1,2})\s*(?:-\s*)?(?:pages?|screens?)\b/i
+      new RegExp(
+        "\\b\\d{1,2}\\s*(?:[-–]|to)\\s*(\\d{1,2})\\s*(?:-\\s*)?" + pageUnitRe + "\\b",
+        "i"
+      )
     );
     if (rangeMatch) {
       var upper = parseInt(rangeMatch[1], 10);
@@ -215,7 +220,9 @@
       }
     }
 
-    var match = chunk.match(/\b(\d{1,2})\s*(?:-\s*)?(?:pages?|screens?)\b/i);
+    var match = chunk.match(
+      new RegExp("\\b(\\d{1,2})\\s*(?:-\\s*)?" + pageUnitRe + "\\b", "i")
+    );
     if (match) {
       var n = parseInt(match[1], 10);
       if (Number.isFinite(n) && n >= 1 && n <= 50) {
@@ -224,7 +231,12 @@
     }
 
     var wordMatch = chunk.match(
-      /\b(single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\s-]+(?:pages?|screens?)\b/i
+      new RegExp(
+        "\\b(single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\\s-]+" +
+          pageUnitRe +
+          "\\b",
+        "i"
+      )
     );
     if (wordMatch) {
       var mapped = WORD_NUMBERS[wordMatch[1].toLowerCase()];
@@ -233,7 +245,7 @@
       }
     }
 
-    if (/\blanding\s+page\b/i.test(chunk)) {
+    if (/\blanding\s+(?:page|pge|pagse|paegs)\b/i.test(chunk)) {
       return { count: 1, inferred: false };
     }
 
@@ -334,13 +346,13 @@
     var yearUnitRe = "(?:years?|yrs?|saal|sal|barsa|bochor(?:er)?|bachor(?:er)?)";
     var unitRe = "(" + monthUnitRe + "|" + yearUnitRe + ")";
     var contextRe =
-      "(?:maintenance|support|amc|post[-\\s]?launch(?:\\s+support)?|retainer|upkeep|care|after[-\\s]?care|bug[-\\s]?fix(?:es|ing)?)";
+      "(?:maint[ae]n[ae]nce|maintenence|maintanance|mantenance|mantanance|maintence|maintenace|maintnace|su[p]{1,2}ort|amc|post[-\\s]?launch(?:\\s+su[p]{1,2}ort)?|retainer|upkeep|care|after[-\\s]?care|bug[-\\s]?fix(?:es|ing)?)";
     var preConnectorRe =
-      "(?:ka|ki|ke|of|for|er|jonno|jonyo|free|post[-\\s]?launch|full|website|web|site|app|tech|technical|ongoing|monthly|yearly|annual|bug|updates|and)";
+      "(?:ka|ki|ke|of|for|er|jonno|jonyo|free|post[-\\s]?launch|full|website|websit|web|site|app|tech|technical|ongoing|monthly|yearly|annual|bug|updates|and)";
     var postConnectorRe =
-      "(?:for|of|free|upto|up\\s+to|period|duration|is|ka|ki|ke\\s+liye|er|jonno|jonyo|about|around|valid|included|and|support|maintenance)";
+      "(?:for|of|free|upto|up\\s+to|period|duration|is|ka|ki|ke\\s+liye|er|jonno|jonyo|about|around|valid|included|and|su[p]{1,2}ort|maintenance|maintenence|maintanance)";
 
-    // Pattern 1: Duration before support/maintenance keyword (e.g. "3 months maintenance", "6 mahine ka support", "1 year AMC", "2 maser support")
+    // Pattern 1: Duration before support/maintenance keyword (e.g. "3 months maintenance", "6 months maintenence", "6 mahine ka support", "1 year AMC")
     var beforePattern = new RegExp(
       "\\b" +
         numRe +
@@ -366,7 +378,7 @@
       }
     }
 
-    // Pattern 2: Support/maintenance keyword before duration (e.g. "free support for 2 months", "maintenance: 6 months")
+    // Pattern 2: Support/maintenance keyword before duration (e.g. "free support for 2 months", "maintenence: 6 months")
     var afterPattern = new RegExp(
       "\\b" +
         contextRe +
@@ -396,7 +408,7 @@
     // Pattern 3: "annual AMC" / "yearly maintenance"
     var annualMatch = chunk.match(
       new RegExp(
-        "\\b(annual|yearly)(?:\\s+(?:website|app|tech|technical))?\\s+" +
+        "\\b(annual|yearly)(?:\\s+(?:website|websit|app|tech|technical))?\\s+" +
           contextRe +
           "\\b",
         "i"
@@ -412,7 +424,7 @@
 
     // Pattern 4: Explicit "no maintenance" / "without maintenance"
     var noMaintMatch = chunk.match(
-      /\b(?:no|without)\s+(?:post[-\s]?launch\s+)?(?:maintenance|amc)\b/i
+      new RegExp("\\b(?:no|without)\\s+(?:post[-\\s]?launch\\s+)?" + contextRe + "\\b", "i")
     );
     if (noMaintMatch) {
       return {
@@ -420,6 +432,40 @@
         inferred: false,
         phrase: noMaintMatch[0].trim()
       };
+    }
+
+    // Pattern 5: Fuzzy Levenshtein fallback for arbitrary 1-2 edit maintenance/support typos near a duration
+    if (
+      global.BriefParser &&
+      typeof global.BriefParser.tokenizeWithOffsets === "function" &&
+      typeof global.BriefParser.isFuzzyWordMatch === "function"
+    ) {
+      var tokens = global.BriefParser.tokenizeWithOffsets(chunk);
+      var unitCheckRe = new RegExp("^" + unitRe + "$", "i");
+      for (var ti = 0; ti < tokens.length; ti += 1) {
+        var tok = tokens[ti];
+        if (
+          global.BriefParser.isFuzzyWordMatch(tok.clean, "maintenance") ||
+          global.BriefParser.isFuzzyWordMatch(tok.clean, "support")
+        ) {
+          var winStart = Math.max(0, ti - 5);
+          var winEnd = Math.min(tokens.length - 1, ti + 5);
+          for (var wi = winStart; wi < winEnd; wi += 1) {
+            var numVal = parseMaintNumberToken(tokens[wi].clean);
+            var nextTok = tokens[wi + 1];
+            if (numVal !== null && nextTok && unitCheckRe.test(nextTok.clean)) {
+              var spanStart = Math.min(tok.start, tokens[wi].start);
+              var spanEnd = Math.max(tok.end, nextTok.end);
+              var fMonths = Math.round(numVal * (isYearUnit(nextTok.clean) ? 12 : 1));
+              return {
+                months: Math.max(0, Math.min(60, fMonths)),
+                inferred: false,
+                phrase: chunk.slice(spanStart, spanEnd).trim()
+              };
+            }
+          }
+        }
+      }
     }
 
     return null;
@@ -431,6 +477,80 @@
     var fromExtra = detectMaintenanceMonthsInText(extraText);
     if (fromExtra) return fromExtra;
     return { months: 12, inferred: true, phrase: null };
+  }
+
+  function detectRequiredPackageTier(rawText, confirmedList) {
+    var hasBackend = false;
+    var hasDomainHosting = false;
+    var backendMatches = [];
+    var domainHostingMatches = [];
+    var seenBack = {};
+    var seenDom = {};
+
+    function addBack(item) {
+      if (!item || !item.label) return;
+      var k = item.label.toLowerCase();
+      if (seenBack[k]) return;
+      seenBack[k] = true;
+      backendMatches.push(item);
+      hasBackend = true;
+    }
+
+    function addDom(item) {
+      if (!item || !item.label) return;
+      var k = item.label.toLowerCase();
+      if (seenDom[k]) return;
+      seenDom[k] = true;
+      domainHostingMatches.push(item);
+      hasDomainHosting = true;
+    }
+
+    if (
+      global.BriefParser &&
+      typeof global.BriefParser.detectScopeCapabilities === "function"
+    ) {
+      var caps = global.BriefParser.detectScopeCapabilities(rawText || "");
+      (caps.backendMatches || []).forEach(addBack);
+      (caps.domainHostingMatches || []).forEach(addDom);
+
+      if (Array.isArray(confirmedList) && confirmedList.length > 0) {
+        confirmedList.forEach(function (c) {
+          if (!c) return;
+          var snippet = [c.label, c.value, c.quote].filter(Boolean).join(" ");
+          if (!snippet) return;
+          var cCaps = global.BriefParser.detectScopeCapabilities(snippet);
+          (cCaps.backendMatches || []).forEach(addBack);
+          (cCaps.domainHostingMatches || []).forEach(addDom);
+        });
+      }
+    } else {
+      var fallbackTxt = String(rawText || "");
+      if (/\b(?:backend|database|api|auth(?:entication)?|login|admin\s+panel|dashboard|payment(?:\s+gateway)?|e-?commerce|server)\b/i.test(fallbackTxt)) {
+        addBack({ label: "Backend", quote: "backend" });
+      }
+      if (/\b(?:domain|hosting|deploy(?:ment)?|server\s+setup|ssl)\b/i.test(fallbackTxt)) {
+        addDom({ label: "Domain & Hosting", quote: "domain/hosting" });
+      }
+    }
+
+    var tier = "standard";
+    var reason = "Standard scope (Design & Maintenance)";
+    if (hasBackend && hasDomainHosting) {
+      tier = "premium";
+      reason = "Recommended for Backend + Domain & Hosting scope";
+    } else if (hasBackend) {
+      tier = "medium";
+      reason = "Recommended for Backend scope";
+    }
+
+    return {
+      tier: tier,
+      hasBackend: hasBackend,
+      hasDomainHosting: hasDomainHosting,
+      backendMatches: backendMatches,
+      domainHostingMatches: domainHostingMatches,
+      reason: reason
+    };
   }
 
   function calculatePackagePrices(rawPriceList) {
@@ -1109,6 +1229,7 @@
     detectPriceAdjustmentRequest: detectPriceAdjustmentRequest,
     detectPageCount: detectPageCount,
     detectMaintenanceMonths: detectMaintenanceMonths,
+    detectRequiredPackageTier: detectRequiredPackageTier,
     recommendTierForPages: recommendTierForPages,
     normalizePriceList: normalizePriceList,
     getEffectiveMaintenanceRate: getEffectiveMaintenanceRate,

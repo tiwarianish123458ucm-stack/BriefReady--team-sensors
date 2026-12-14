@@ -1894,26 +1894,228 @@
 
   var budgetAdjustFeedback = null;
 
-  function computePackagesBudgetFit(priceList, target, forcedPlanId) {
-    var prices = Est.calculatePackagePrices(priceList);
-    var order = ["standard", "medium", "premium"];
-    var chosen =
-      forcedPlanId && order.indexOf(forcedPlanId) !== -1 ? forcedPlanId : null;
+  function fitSinglePackageWithinBudget(planId, srcPriceList, target) {
+    var candPl = Object.assign({}, Est.normalizePriceList(srcPriceList));
+    var calc = Est.calculatePackagePrices(candPl);
+    var startPrice = calc[planId];
 
-    if (!chosen) {
-      for (var j = order.length - 1; j >= 0; j -= 1) {
-        if (prices[order[j]] <= target) {
-          chosen = order[j];
-          break;
+    if (startPrice <= target) {
+      return {
+        planId: planId,
+        priceList: candPl,
+        discountPercent: 0,
+        subtotal: startPrice,
+        finalTotal: startPrice,
+        adjustedMaint: false,
+        adjustedPages: false
+      };
+    }
+
+    var adjustedMaint = false;
+    var adjustedPages = false;
+
+    // 1. Trim maintenance months within this tier first
+    if (candPl.maintenanceMonths > 0) {
+      var noMaintPl = Object.assign({}, candPl, { maintenanceMonths: 0 });
+      var noMaintPrice = Est.calculatePackagePrices(noMaintPl)[planId];
+      if (noMaintPrice <= target && calc.effectiveMaintRate > 0) {
+        var maxMonths = Math.max(
+          0,
+          Math.min(
+            candPl.maintenanceMonths,
+            Math.floor((target - noMaintPrice) / calc.effectiveMaintRate)
+          )
+        );
+        adjustedMaint = maxMonths !== candPl.maintenanceMonths;
+        candPl.maintenanceMonths = maxMonths;
+        var mCalc = Est.calculatePackagePrices(candPl);
+        return {
+          planId: planId,
+          priceList: candPl,
+          discountPercent: 0,
+          subtotal: mCalc[planId],
+          finalTotal: mCalc[planId],
+          adjustedMaint: adjustedMaint,
+          adjustedPages: false
+        };
+      }
+      candPl.maintenanceMonths = 0;
+      adjustedMaint = true;
+    }
+
+    // 2. Trim pages within this tier next
+    if (candPl.pages > 1) {
+      var onePagePl = Object.assign({}, candPl, { pages: 1 });
+      var onePagePrice = Est.calculatePackagePrices(onePagePl)[planId];
+      if (onePagePrice <= target && candPl.perPage > 0) {
+        var maxPages = Math.max(
+          1,
+          Math.min(
+            candPl.pages,
+            1 + Math.floor((target - onePagePrice) / candPl.perPage)
+          )
+        );
+        adjustedPages = maxPages !== candPl.pages;
+        candPl.pages = maxPages;
+        var pCalc = Est.calculatePackagePrices(candPl);
+        return {
+          planId: planId,
+          priceList: candPl,
+          discountPercent: 0,
+          subtotal: pCalc[planId],
+          finalTotal: pCalc[planId],
+          adjustedMaint: adjustedMaint,
+          adjustedPages: adjustedPages
+        };
+      }
+      candPl.pages = 1;
+      adjustedPages = true;
+    }
+
+    // 3. Apply discount percentage within this tier
+    var finalCalc = Est.calculatePackagePrices(candPl);
+    var sub = finalCalc[planId];
+    var discPct = Est.calculateDiscountPercentForBudget(sub, target);
+    var bd = Est.getPackageBreakdown(planId, candPl, { discountPercent: discPct });
+
+    return {
+      planId: planId,
+      priceList: candPl,
+      discountPercent: discPct,
+      subtotal: bd.subtotal,
+      finalTotal: bd.total,
+      adjustedMaint: adjustedMaint,
+      adjustedPages: adjustedPages
+    };
+  }
+
+  function computePackagesBudgetFit(priceList, target, forcedPlanId, options) {
+    var opts = options || {};
+    var order = ["standard", "medium", "premium"];
+    var normPl = Est.normalizePriceList(priceList);
+    var reqTier =
+      opts.requiredTier && order.indexOf(opts.requiredTier) !== -1
+        ? opts.requiredTier
+        : "standard";
+
+    // Explicit "Adjust plan to budget" action: adjust pages/maintenance/discount within
+    // the active/required capability tier FIRST before downgrading a required backend tier.
+    if (opts.adjustWithinTierFirst) {
+      var startTier =
+        forcedPlanId && order.indexOf(forcedPlanId) !== -1
+          ? forcedPlanId
+          : reqTier;
+      var chosenFit = fitSinglePackageWithinBudget(startTier, normPl, target);
+      var downgradedFrom = null;
+
+      if (chosenFit.discountPercent > 35 && order.indexOf(startTier) > 0) {
+        if (startTier === "premium") {
+          var medFit = fitSinglePackageWithinBudget("medium", normPl, target);
+          if (medFit.discountPercent <= 35 || reqTier !== "standard") {
+            if (medFit.discountPercent <= 35) {
+              chosenFit = medFit;
+              downgradedFrom = "Premium";
+            } else {
+              var stdFromPremFit = fitSinglePackageWithinBudget("standard", normPl, target);
+              chosenFit = stdFromPremFit;
+              downgradedFrom = "Premium";
+            }
+          } else {
+            var stdFit = fitSinglePackageWithinBudget("standard", normPl, target);
+            chosenFit = stdFit;
+            downgradedFrom = "Premium";
+          }
+        } else if (startTier === "medium") {
+          var stdFromMedFit = fitSinglePackageWithinBudget("standard", normPl, target);
+          chosenFit = stdFromMedFit;
+          downgradedFrom = "Medium";
         }
       }
-      if (!chosen) chosen = "standard";
+
+      var chosenId = chosenFit.planId;
+      var chosenName = chosenId.charAt(0).toUpperCase() + chosenId.slice(1);
+      var adjNotes = [];
+      if (chosenFit.adjustedMaint) {
+        adjNotes.push(chosenFit.priceList.maintenanceMonths + " mo maintenance");
+      }
+      if (chosenFit.adjustedPages) {
+        adjNotes.push(
+          chosenFit.priceList.pages +
+            (chosenFit.priceList.pages === 1 ? " page" : " pages")
+        );
+      }
+      if (chosenFit.discountPercent > 0) {
+        adjNotes.push(chosenFit.discountPercent + "% discount");
+      }
+
+      var fbText;
+      var warn = false;
+      if (downgradedFrom && order.indexOf(chosenId) < order.indexOf(reqTier)) {
+        warn = true;
+        fbText =
+          "Budget (" +
+          Est.formatINR(target) +
+          ") is below minimum " +
+          downgradedFrom +
+          " tier cost — stepped down to " +
+          chosenName +
+          " (deferring unbudgeted capabilities to Phase 2)" +
+          (adjNotes.length ? " with " + adjNotes.join(", ") : "") +
+          ".";
+      } else if (downgradedFrom) {
+        fbText =
+          "Adjusted from " +
+          downgradedFrom +
+          " to " +
+          chosenName +
+          (adjNotes.length ? " (" + adjNotes.join(", ") + ")" : "") +
+          " to match " +
+          Est.formatINR(target) +
+          ".";
+      } else if (adjNotes.length > 0) {
+        fbText =
+          "Adjusted " +
+          chosenName +
+          " scope (" +
+          adjNotes.join(", ") +
+          ") while preserving required capabilities to fit " +
+          Est.formatINR(target) +
+          ".";
+      } else {
+        fbText =
+          "Kept " +
+          chosenName +
+          " (" +
+          Est.formatINR(chosenFit.subtotal) +
+          ") — fits within the " +
+          Est.formatINR(target) +
+          " budget (0% discount).";
+      }
+
+      return {
+        chosen: chosenId,
+        adjustedPriceList: chosenFit.priceList,
+        discountPercent: chosenFit.discountPercent,
+        discountAmount: Math.max(0, chosenFit.subtotal - chosenFit.finalTotal),
+        subtotal: chosenFit.subtotal,
+        finalTotal: chosenFit.finalTotal,
+        feedback: {
+          warn: warn,
+          text: fbText
+        }
+      };
     }
+
+    var prices = Est.calculatePackagePrices(normPl);
+    var chosen =
+      forcedPlanId && order.indexOf(forcedPlanId) !== -1
+        ? forcedPlanId
+        : reqTier;
 
     var basePrice = prices[chosen];
     var planName = chosen.charAt(0).toUpperCase() + chosen.slice(1);
     var discountPercent = Est.calculateDiscountPercentForBudget(basePrice, target);
-    var bd = Est.getPackageBreakdown(chosen, priceList, {
+    var bd = Est.getPackageBreakdown(chosen, normPl, {
       discountPercent: discountPercent
     });
 
@@ -2490,6 +2692,9 @@
 
     var pkgCardsHtml = Est.PACKAGE_PLANS.map(function (plan) {
       var isSel = estimate.selectedPackage === plan.id;
+      var isRec =
+        Boolean(state.analyzed) &&
+        (estimate.recommendedPackage || "standard") === plan.id;
       var listHtml = featureRows
         .map(function (f) {
           var isMaintRow = f.key === "maintenance";
@@ -2535,9 +2740,16 @@
         (isSel ? "Click to deselect " + esc(plan.name) : "Click to select " + esc(plan.name)) +
         '">' +
         "<div>" +
+        '<div class="pkg-head-row">' +
         '<h3 class="pkg-name">' +
         esc(plan.name) +
         "</h3>" +
+        (isRec
+          ? '<span class="pkg-rec-badge" title="' +
+            esc(estimate.packageCapabilityReason || "Recommended from brief") +
+            '">Recommended from brief</span>'
+          : "") +
+        "</div>" +
         '<p class="pkg-sub">' +
         esc(plan.subtitle) +
         "</p>" +
@@ -3035,7 +3247,10 @@
               var pFit = computePackagesBudgetFit(
                 curEst.priceList,
                 syncedTarget,
-                curOver.packageOrTier ? curEst.selectedPackage : null
+                curOver.packageOrTier
+                  ? curEst.selectedPackage
+                  : curEst.recommendedPackage || curEst.selectedPackage,
+                { requiredTier: curEst.recommendedPackage || "standard" }
               );
               budgetAdjustFeedback = pFit.feedback;
               nextDiscToSync = pFit.discountPercent;
@@ -3184,14 +3399,22 @@
           var pkgFit = computePackagesBudgetFit(
             cur.estimate.priceList,
             target,
-            cur.estimate.selectedPackage
+            cur.estimate.selectedPackage || cur.estimate.recommendedPackage,
+            {
+              adjustWithinTierFirst: true,
+              requiredTier: cur.estimate.recommendedPackage || "standard"
+            }
           );
           budgetAdjustFeedback = pkgFit.feedback;
 
           State.setState(function (prev) {
+            var nextPlAdjusted = pkgFit.adjustedPriceList
+              ? Object.assign({}, prev.estimate.priceList, pkgFit.adjustedPriceList)
+              : prev.estimate.priceList;
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
                 selectedPackage: pkgFit.chosen,
+                priceList: nextPlAdjusted,
                 discountPercent: pkgFit.discountPercent,
                 priceAdjustmentMode: "auto",
                 manualOverrides: Object.assign({}, prev.estimate.manualOverrides, {
@@ -3201,16 +3424,18 @@
               })
             });
           });
-          updatePackagePricesInPlace();
+          renderCostView();
           renderBudgetFeedback();
           showToast(
-            pkgFit.discountPercent > 0
-              ? "Applied " +
-                pkgFit.discountPercent +
-                "% discount to match " +
-                Est.formatINR(target) +
-                "."
-              : "Subtotal already fits within " + Est.formatINR(target) + " (0% discount)."
+            pkgFit.feedback && pkgFit.feedback.warn
+              ? "Adjusted tier & scope to fit " + Est.formatINR(target) + "."
+              : pkgFit.discountPercent > 0
+                ? "Adjusted scope & applied " +
+                  pkgFit.discountPercent +
+                  "% discount to match " +
+                  Est.formatINR(target) +
+                  "."
+                : "Adjusted plan within capability tier to fit " + Est.formatINR(target) + "."
           );
         } else {
           var hasCustomItems = (cur.estimate.lineItems || []).some(function (i) {
@@ -5007,13 +5232,20 @@
     var nextSyncedPages = !nextPagesInferred;
     var nextSyncedMaint = !nextMaintInferred;
 
-    // Step C & D: Subtotal -> clientBudget discount %
+    // Step C & D: Capability Tier -> Subtotal -> clientBudget discount %
     var detectedBudget = latest.budgetNumber;
     var nextClientBudget =
       detectedBudget !== null ? String(detectedBudget) : "";
     var nextSyncedBudget = detectedBudget !== null;
 
-    var nextSelectedPackage = "standard";
+    var tierRec = Est.detectRequiredPackageTier(
+      stitched.stitchedText,
+      latest.confirmed
+    );
+    var nextRecommendedPackage = tierRec ? tierRec.tier : "standard";
+    var nextPackageCapabilityReason = tierRec ? tierRec.reason : "";
+
+    var nextSelectedPackage = nextRecommendedPackage;
     var nextSelectedTier = null;
     var nextLineItems = [];
     var nextBargainMode = false;
@@ -5021,7 +5253,12 @@
     var nextPriceAdjustmentMode = "none";
 
     if (detectedBudget !== null) {
-      var pkgFit = computePackagesBudgetFit(nextPl, detectedBudget);
+      var pkgFit = computePackagesBudgetFit(
+        nextPl,
+        detectedBudget,
+        nextRecommendedPackage,
+        { requiredTier: nextRecommendedPackage }
+      );
       nextSelectedPackage = pkgFit.chosen;
 
       var hourlyFit = computeHourlyTierFit(
@@ -5041,7 +5278,7 @@
       nextPriceAdjustmentMode = "auto";
       budgetAdjustFeedback = activeModeFit.feedback;
     } else if (!nextMaintInferred || !nextPagesInferred) {
-      nextSelectedPackage = "standard";
+      nextSelectedPackage = nextRecommendedPackage;
       nextSelectedTier = !nextPagesInferred
         ? Est.recommendTierForPages(nextPages)
         : "standard";
@@ -5053,7 +5290,7 @@
       );
       budgetAdjustFeedback = null;
     } else {
-      nextSelectedPackage = "standard";
+      nextSelectedPackage = nextRecommendedPackage;
       nextSelectedTier = null;
       nextLineItems = Est.syncMaintenanceLineItem(
         Est.extractConfirmedBriefLineItems(latest.confirmed),
@@ -5081,6 +5318,8 @@
       urgency: urgency,
       estimate: Object.assign({}, prevEst, {
         selectedPackage: nextSelectedPackage,
+        recommendedPackage: nextRecommendedPackage,
+        packageCapabilityReason: nextPackageCapabilityReason,
         selectedTier: nextSelectedTier,
         priceList: nextPl,
         lineItems: nextLineItems,
@@ -5461,7 +5700,8 @@
             targetNum,
             prevEst.manualOverrides && prevEst.manualOverrides.packageOrTier
               ? prevEst.selectedPackage
-              : null
+              : prevEst.recommendedPackage || prevEst.selectedPackage,
+            { requiredTier: prevEst.recommendedPackage || "standard" }
           );
           nextSelectedPackage = pkgFit.chosen;
           nextDiscountPercent = pkgFit.discountPercent;

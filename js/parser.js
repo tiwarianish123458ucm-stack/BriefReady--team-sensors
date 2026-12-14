@@ -93,6 +93,263 @@
     return match ? match[0].trim() : null;
   }
 
+  function levenshteinDistance(a, b) {
+    var s = String(a || "");
+    var t = String(b || "");
+    var m = s.length;
+    var n = t.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    var prev = new Array(n + 1);
+    var curr = new Array(n + 1);
+    for (var j = 0; j <= n; j += 1) prev[j] = j;
+    for (var i = 1; i <= m; i += 1) {
+      curr[0] = i;
+      var sc = s.charCodeAt(i - 1);
+      for (var k = 1; k <= n; k += 1) {
+        var cost = sc === t.charCodeAt(k - 1) ? 0 : 1;
+        var del = prev[k] + 1;
+        var ins = curr[k - 1] + 1;
+        var sub = prev[k - 1] + cost;
+        curr[k] = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      }
+      var tmp = prev;
+      prev = curr;
+      curr = tmp;
+    }
+    return prev[n];
+  }
+
+  var PHONETIC_TYPO_VARIANTS = {
+    backend: ["backend", "backnd", "bakend", "back-end", "bckend", "backned", "bachend", "bakcend"],
+    database: ["database", "databse", "datbase", "databas", "databsae", "db", "databse"],
+    api: ["api", "apis", "restapi"],
+    auth: ["auth", "authentication", "authetication", "authentiction", "authenication", "oauth"],
+    login: ["login", "log-in", "loign", "logn", "loginn", "signin", "sign-in"],
+    server: ["server", "servr", "sevr", "serer", "servers"],
+    domain: ["domain", "doman", "domian", "domian", "doamin", "domn"],
+    hosting: ["hosting", "hostng", "hostig", "hsoting", "hostin", "hoisting"],
+    deploy: ["deploy", "deployed", "deploying", "deployment", "deploment", "deploymnt", "deplay"],
+    ssl: ["ssl", "https"],
+    maintenance: ["maintenance", "maintenence", "maintanance", "mantenance", "mantanance", "maintanence", "maintence", "maintenace"],
+    website: ["website", "websit", "webstie", "webste", "websiet", "wbsite"],
+    ecommerce: ["ecommerce", "ecomerce", "e-commerce", "e-comerce", "ecom", "ecommerse"],
+    payment: ["payment", "paymnt", "payemnt", "paymet", "payments", "paymnts", "razorpay", "stripe"],
+    gateway: ["gateway", "gatway", "gatewy", "gatway"],
+    dashboard: ["dashboard", "dashbord", "dashbaord", "dashborad"],
+    admin: ["admin", "admn", "adimn"],
+    panel: ["panel", "pannel", "panl"],
+    pages: ["pages", "page", "pges", "pagse", "paegs", "pge"],
+    screens: ["screens", "screen", "screns", "sceens"],
+    modern: ["modern", "modrn", "modren"],
+    simple: ["simple", "simpl", "simpel"],
+    urgent: ["urgent", "urgnt", "urgen", "urgently", "urgentl"],
+    quick: ["quick", "quik", "quickly", "quikly"]
+  };
+
+  var VARIANT_LOOKUP = (function () {
+    var map = {};
+    Object.keys(PHONETIC_TYPO_VARIANTS).forEach(function (canon) {
+      PHONETIC_TYPO_VARIANTS[canon].forEach(function (v) {
+        map[v.replace(/-/g, "").toLowerCase()] = canon;
+      });
+    });
+    return map;
+  })();
+
+  function tokenizeWithOffsets(rawText) {
+    var str = String(rawText || "");
+    var tokens = [];
+    var re = /[A-Za-z0-9][A-Za-z0-9'-]*/g;
+    var m;
+    while ((m = re.exec(str)) !== null) {
+      var word = m[0];
+      var lower = word.toLowerCase();
+      var clean = lower.replace(/[-']/g, "");
+      tokens.push({
+        word: word,
+        lower: lower,
+        clean: clean,
+        start: m.index,
+        end: m.index + word.length
+      });
+    }
+    return tokens;
+  }
+
+  function isFuzzyWordMatch(tokenClean, targetWord) {
+    var cand = String(tokenClean || "").toLowerCase().replace(/[-']/g, "");
+    var target = String(targetWord || "").toLowerCase().replace(/[-']/g, "");
+    if (!cand || !target) return false;
+    if (cand === target) return true;
+
+    var mapped = VARIANT_LOOKUP[cand];
+    if (mapped && mapped === target) return true;
+
+    // Plural/singular tolerance for >=5 char words (e.g. websites / databases / domains)
+    if (
+      (cand === target + "s" || target === cand + "s") &&
+      Math.min(cand.length, target.length) >= 4
+    ) {
+      return true;
+    }
+
+    // Fuzzy Levenshtein distance: 1-2 edits for words >= 5 characters
+    if (target.length < 5 || cand.length < 4) return false;
+    var maxEdits = target.length >= 8 ? 2 : 1;
+    if (Math.abs(cand.length - target.length) > maxEdits) return false;
+
+    // Guard against unrelated short-word collisions (e.g. "posting" vs "hosting")
+    var sameFirst = cand[0] === target[0];
+    var swappedFirstTwo =
+      cand.length >= 2 &&
+      target.length >= 2 &&
+      cand[0] === target[1] &&
+      cand[1] === target[0];
+    if (!sameFirst && !swappedFirstTwo) return false;
+
+    return levenshteinDistance(cand, target) <= maxEdits;
+  }
+
+  function isSpanNegated(tokens, startIdx) {
+    for (var back = 1; back <= 3; back += 1) {
+      var prevIdx = startIdx - back;
+      if (prevIdx < 0) break;
+      var w = tokens[prevIdx].clean;
+      if (/^(?:no|without|exclude|excluding|skip|neither|nor)$/.test(w)) {
+        return true;
+      }
+      if (
+        back <= 2 &&
+        /^(?:not|dont|didnt|doesnt|wont)$/.test(w)
+      ) {
+        return true;
+      }
+      if (!/^(?:any|a|an|the|or|and|need|want|require|include)$/.test(w)) {
+        break;
+      }
+    }
+    return false;
+  }
+
+  function fuzzyFindPhrase(rawText, phraseOptions, tokensCache, skipNegated) {
+    var str = String(rawText || "");
+    if (!str) return null;
+    var tokens = tokensCache || tokenizeWithOffsets(str);
+    var candidates = Array.isArray(phraseOptions) ? phraseOptions : [phraseOptions];
+
+    for (var p = 0; p < candidates.length; p += 1) {
+      var phrase = String(candidates[p] || "").trim();
+      if (!phrase) continue;
+      var parts = phrase.toLowerCase().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) continue;
+
+      if (parts.length === 1) {
+        var singleTarget = parts[0].replace(/[-']/g, "");
+        for (var i = 0; i < tokens.length; i += 1) {
+          if (isFuzzyWordMatch(tokens[i].clean, singleTarget)) {
+            if (skipNegated && isSpanNegated(tokens, i)) continue;
+            return str.slice(tokens[i].start, tokens[i].end);
+          }
+        }
+      } else {
+        // Multi-word window match OR joined compound word (e.g. "ecommerce" for "e commerce")
+        var joinedTarget = parts.join("").replace(/[-']/g, "");
+        for (var j = 0; j < tokens.length; j += 1) {
+          if (
+            joinedTarget.length >= 5 &&
+            isFuzzyWordMatch(tokens[j].clean, joinedTarget)
+          ) {
+            if (skipNegated && isSpanNegated(tokens, j)) continue;
+            return str.slice(tokens[j].start, tokens[j].end);
+          }
+          if (j + parts.length <= tokens.length) {
+            var allOk = true;
+            for (var k = 0; k < parts.length; k += 1) {
+              if (!isFuzzyWordMatch(tokens[j + k].clean, parts[k])) {
+                allOk = false;
+                break;
+              }
+            }
+            if (allOk) {
+              if (skipNegated && isSpanNegated(tokens, j)) continue;
+              return str.slice(
+                tokens[j].start,
+                tokens[j + parts.length - 1].end
+              );
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  var BACKEND_CAPABILITY_SPECS = [
+    { label: "Backend", terms: ["backend"] },
+    { label: "Database", terms: ["database"] },
+    { label: "API Integration", terms: ["api"] },
+    { label: "Authentication / Login", terms: ["authentication", "auth", "login"] },
+    { label: "Admin Panel / Dashboard", terms: ["admin panel", "dashboard"] },
+    { label: "Payment Gateway", terms: ["payment gateway", "payment", "razorpay", "stripe"] },
+    { label: "E-Commerce", terms: ["ecommerce"] },
+    { label: "Server Logic", terms: ["server"], excludeIfPhrase: "server setup" }
+  ];
+
+  var DOMAIN_HOSTING_SPECS = [
+    { label: "Domain", terms: ["domain"] },
+    { label: "Hosting", terms: ["hosting"] },
+    { label: "Deployment", terms: ["deployment", "deploy"] },
+    { label: "Server Setup", terms: ["server setup"] },
+    { label: "SSL Certificate", terms: ["ssl"] }
+  ];
+
+  function detectScopeCapabilities(rawText) {
+    var str = String(rawText || "");
+    var tokens = tokenizeWithOffsets(str);
+    var backendMatches = [];
+    var domainHostingMatches = [];
+
+    var serverSetupQuote = fuzzyFindPhrase(str, ["server setup"], tokens, true);
+
+    BACKEND_CAPABILITY_SPECS.forEach(function (spec) {
+      var quote = fuzzyFindPhrase(str, spec.terms, tokens, true);
+      if (quote && spec.excludeIfPhrase && serverSetupQuote) {
+        // Check if every non-negated occurrence of "server" is inside "server setup"
+        var nonSetupServer = false;
+        for (var ti = 0; ti < tokens.length; ti += 1) {
+          if (isFuzzyWordMatch(tokens[ti].clean, "server") && !isSpanNegated(tokens, ti)) {
+            var nextTok = tokens[ti + 1];
+            var isSetupFollow = nextTok && isFuzzyWordMatch(nextTok.clean, "setup");
+            if (!isSetupFollow) {
+              nonSetupServer = true;
+              quote = str.slice(tokens[ti].start, tokens[ti].end);
+              break;
+            }
+          }
+        }
+        if (!nonSetupServer) quote = null;
+      }
+      if (quote) {
+        backendMatches.push({ label: spec.label, quote: quote });
+      }
+    });
+
+    DOMAIN_HOSTING_SPECS.forEach(function (spec) {
+      var quote = fuzzyFindPhrase(str, spec.terms, tokens, true);
+      if (quote) {
+        domainHostingMatches.push({ label: spec.label, quote: quote });
+      }
+    });
+
+    return {
+      hasBackend: backendMatches.length > 0,
+      hasDomainHosting: domainHostingMatches.length > 0,
+      backendMatches: backendMatches,
+      domainHostingMatches: domainHostingMatches
+    };
+  }
+
   /**
    * Strict anti-hallucination offline deterministic parser (active engine).
    * Never invents unstated facts; every confirmed requirement includes
@@ -109,12 +366,26 @@
 
     var pillarsConfirmed = 0;
 
-    // 1. Scope / Pages / Screens
+    // 1. Scope / Pages / Screens (with typo tolerance for "websit", "pges", "screns")
+    var pageWordRe = "(?:pages?|pges?|pagse|paegs|screens?|screns?)";
+    var siteWordRe = "(?:site|website|websit|webstie|webste|app)";
     var pageCountMatch = text.match(
-      /\b((?:\d+(?:\s*[-–]\s*\d+)?|single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*-?\s*(?:page[s]?|screen[s]?)\s*(?:portfolio\s*)?(?:site|website|app)?(?:\s*\([^)]+\))?)/i
+      new RegExp(
+        "\\b((?:\\d+(?:\\s*[-–]\\s*\\d+)?|single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\s*-?\\s*" +
+          pageWordRe +
+          "\\s*(?:portfolio\\s*)?" +
+          siteWordRe +
+          "?(?:\\s*\\([^)]+\\))?)",
+        "i"
+      )
     );
     var websiteForMatch = text.match(
-      /\b((?:website|site|app)\s+for\s+(?:my|our)\s+[a-z0-9\s]+?)(?=\s+(?:asap|by|should|keep|built|\.|,|$))/i
+      new RegExp(
+        "\\b(" +
+          siteWordRe +
+          "\\s+for\\s+(?:my|our)\\s+[a-z0-9\\s]+?)(?=\\s+(?:asap|by|should|keep|built|\\.|,|$))",
+        "i"
+      )
     );
 
     var scopePagesValue = "To be confirmed";
@@ -138,23 +409,48 @@
       });
     }
 
-    // 2. Features
+    // 2. Features & Technical Capabilities (typo-tolerant + verbatim quote grounded)
     var featureMatches = [];
+    var seenFeatureQuotes = {};
+    function pushFeature(label, quote) {
+      if (!quote) return;
+      var k = (label + "|" + quote).toLowerCase();
+      if (seenFeatureQuotes[k]) return;
+      seenFeatureQuotes[k] = true;
+      featureMatches.push({ label: label, quote: quote, category: "Feature / Responsibility" });
+    }
+
     var mobileMatch = extractQuote(text, /\bwork on phones\b/i);
     if (mobileMatch) {
-      featureMatches.push({ label: "Responsive / Mobile support", quote: mobileMatch });
+      pushFeature("Responsive / Mobile support", mobileMatch);
     }
 
     var layoutSeoMatch = extractQuote(text, /\bhandle layout and basic SEO\b/i);
     if (layoutSeoMatch) {
-      featureMatches.push({ label: "Layout & basic SEO", quote: layoutSeoMatch });
+      pushFeature("Layout & basic SEO", layoutSeoMatch);
     }
+
+    var scopeCaps = detectScopeCapabilities(text);
+    scopeCaps.backendMatches.forEach(function (bm) {
+      featureMatches.push({
+        label: bm.label,
+        quote: bm.quote,
+        category: "Feature / Backend"
+      });
+    });
+    scopeCaps.domainHostingMatches.forEach(function (dm) {
+      featureMatches.push({
+        label: dm.label,
+        quote: dm.quote,
+        category: "Domain & Hosting"
+      });
+    });
 
     var coreFeaturesValue = "To be confirmed";
     if (featureMatches.length > 0) {
       featureMatches.forEach(function (f) {
         confirmed.push({
-          label: "Feature / Responsibility",
+          label: f.category || "Feature / Responsibility",
           value: f.label,
           quote: f.quote
         });
@@ -228,7 +524,9 @@
     // 5. Definition of Done
     missing.push({
       item: "Definition of Done / Launch criteria",
-      reason: "No acceptance criteria, hosting/deployment target, or sign-off process was stated."
+      reason: scopeCaps.hasDomainHosting
+        ? "No acceptance criteria or final sign-off process was stated."
+        : "No acceptance criteria, hosting/deployment target, or sign-off process was stated."
     });
 
     // Budget / Price Adjustment Request (tracked in Confirmed / Missing Decisions & Draft Brief)
@@ -277,9 +575,13 @@
       });
     }
 
-    // Unclear / Vague Terms
+    // Unclear / Vague Terms (with fuzzy fallback for >=5-char vague words)
+    var textTokens = tokenizeWithOffsets(text);
     VAGUE_LEXICON.forEach(function (entry) {
       var quote = extractQuote(text, entry.regex);
+      if (!quote && entry.term && entry.term.length >= 5 && entry.term.indexOf(" ") === -1) {
+        quote = fuzzyFindPhrase(text, [entry.term], textTokens);
+      }
       if (quote) {
         unclear.push({
           term: entry.term,
@@ -405,8 +707,8 @@
   var AI_REQUEST_TIMEOUT_MS = 12000;
 
   /**
-   * Finds the exact verbatim substring inside `rawText` (case-insensitive fallback)
-   * so inline green/amber highlights stay strictly grounded in the client's message.
+   * Finds the exact verbatim substring inside `rawText` (case-insensitive + typo-tolerant fuzzy fallback)
+   * so inline green/amber highlights stay strictly grounded in the client's actual message.
    */
   function findExactVerbatimQuote(rawText, candidate) {
     if (!rawText || typeof candidate !== "string") return null;
@@ -420,6 +722,43 @@
     if (lowerIdx !== -1) {
       return rawText.slice(lowerIdx, lowerIdx + trimmed.length);
     }
+
+    // Typo-tolerant token-window match returning the client's exact verbatim slice
+    var candTokens = tokenizeWithOffsets(trimmed);
+    if (candTokens.length === 0) return null;
+    var rawTokens = tokenizeWithOffsets(rawText);
+    if (rawTokens.length === 0) return null;
+
+    var len = candTokens.length;
+    for (var i = 0; i <= rawTokens.length - len; i += 1) {
+      var matched = true;
+      for (var k = 0; k < len; k += 1) {
+        if (!isFuzzyWordMatch(rawTokens[i + k].clean, candTokens[k].clean)) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return rawText.slice(rawTokens[i].start, rawTokens[i + len - 1].end);
+      }
+    }
+
+    // Single joined-token fallback (e.g. AI returns "e-commerce" for client's "ecomerce")
+    if (len >= 2) {
+      var joined = candTokens
+        .map(function (t) {
+          return t.clean;
+        })
+        .join("");
+      if (joined.length >= 5) {
+        for (var j = 0; j < rawTokens.length; j += 1) {
+          if (isFuzzyWordMatch(rawTokens[j].clean, joined)) {
+            return rawText.slice(rawTokens[j].start, rawTokens[j].end);
+          }
+        }
+      }
+    }
+
     return null;
   }
 
@@ -756,6 +1095,12 @@
     registerParserProvider: registerParserProvider,
     hasExternalParserProvider: hasExternalParserProvider,
     analyzeBrief: analyzeBrief,
-    analyzeRequest: analyzeBrief
+    analyzeRequest: analyzeBrief,
+    levenshteinDistance: levenshteinDistance,
+    tokenizeWithOffsets: tokenizeWithOffsets,
+    isFuzzyWordMatch: isFuzzyWordMatch,
+    fuzzyFindPhrase: fuzzyFindPhrase,
+    detectScopeCapabilities: detectScopeCapabilities,
+    findExactVerbatimQuote: findExactVerbatimQuote
   };
 })(window);
