@@ -115,6 +115,29 @@
       dlIso = Cal.parseConfirmedDeadline(df.targetDeadline);
     }
 
+    var hourlyInfo =
+      Est && typeof Est.detectHourlyEngagement === "function"
+        ? Est.detectHourlyEngagement(text)
+        : { isHourly: false, hours: null, hoursInferred: true, quote: null };
+    if (
+      typeof res.hourlyHours === "number" &&
+      Number.isFinite(res.hourlyHours) &&
+      res.hourlyHours > 0 &&
+      hourlyInfo.hoursInferred
+    ) {
+      hourlyInfo = {
+        isHourly: true,
+        hours: Math.round(res.hourlyHours * 2) / 2,
+        hoursInferred: false,
+        quote: hourlyInfo.quote || res.hourlyHours + " hours"
+      };
+    }
+
+    var hourlyProfile =
+      Est && typeof Est.detectHourlyProfile === "function"
+        ? Est.detectHourlyProfile(text)
+        : { rateCard: null, rate: null, label: null, quote: null };
+
     return {
       rawText: text,
       parserMode: res.parserMode || "offline",
@@ -131,6 +154,15 @@
       maintenanceMonths: maintInfo.months,
       maintenanceInferred: Boolean(maintInfo.inferred),
       maintenancePhrase: maintInfo.phrase || null,
+      isHourly: Boolean(hourlyInfo && hourlyInfo.isHourly),
+      hourlyHours:
+        hourlyInfo && typeof hourlyInfo.hours === "number"
+          ? hourlyInfo.hours
+          : null,
+      hourlyHoursInferred: Boolean(!hourlyInfo || hourlyInfo.hoursInferred),
+      hourlyQuote: (hourlyInfo && hourlyInfo.quote) || null,
+      hourlyRateCard: (hourlyProfile && hourlyProfile.rateCard) || null,
+      hourlyProfileQuote: (hourlyProfile && hourlyProfile.quote) || null,
       budgetNumber: budgetNum,
       detectedDeadline: dl || null,
       deadlineIso: dlIso,
@@ -243,6 +275,80 @@
 
     return {
       months: currentMonths,
+      inferred: currentInferred,
+      quote: null
+    };
+  }
+
+  /**
+   * Detects additive or updated hour counts in follow-up text.
+   */
+  function resolveHourlyUpdate(currentHours, currentInferred, followUpText, followUpSnap) {
+    var txt = String(followUpText || "");
+    var hourUnitRe = "(?:hours?|hrs?|hr|hurs?|houres?|hors?)";
+    var totalMatch = txt.match(
+      new RegExp(
+        "\\b(?:total(?:\\s+of)?|now|make\\s+it|expanded\\s+to|updated\\s+to)\\s+(\\d{1,3}(?:\\.\\d+)?)\\s*(?:-\\s*)?" +
+          hourUnitRe +
+          "\\b|\\b(\\d{1,3}(?:\\.\\d+)?)\\s*(?:-\\s*)?" +
+          hourUnitRe +
+          "\\s*(?:total|in\\s+total|altogether)\\b",
+        "i"
+      )
+    );
+    if (totalMatch) {
+      var totH = parseFloat(totalMatch[1] || totalMatch[2]);
+      if (Number.isFinite(totH) && totH >= 0.5 && totH <= 500) {
+        return {
+          isHourly: true,
+          hours: Math.round(totH * 2) / 2,
+          inferred: false,
+          quote: totalMatch[0].trim()
+        };
+      }
+    }
+
+    var addMatch = txt.match(
+      new RegExp(
+        "(?:\\+\\s*(\\d{1,3}(?:\\.\\d+)?)\\s*(?:more\\s+|extra\\s+|additional\\s+)?" +
+          hourUnitRe +
+          "|\\b(?:add|added|adding|include|plus|another|with)\\s+(\\d{1,3}(?:\\.\\d+)?)\\s*(?:more|extra|additional|new)?\\s*" +
+          hourUnitRe +
+          ")\\b",
+        "i"
+      )
+    );
+    if (addMatch) {
+      var deltaH = parseFloat(addMatch[1] || addMatch[2]);
+      if (Number.isFinite(deltaH) && deltaH >= 0.5 && deltaH <= 400) {
+        var baseH = typeof currentHours === "number" && currentHours > 0 ? currentHours : 0;
+        return {
+          isHourly: true,
+          hours: Math.min(500, Math.round((baseH + deltaH) * 2) / 2),
+          inferred: false,
+          quote: addMatch[0].trim()
+        };
+      }
+    }
+
+    if (followUpSnap && followUpSnap.isHourly) {
+      return {
+        isHourly: true,
+        hours:
+          typeof followUpSnap.hourlyHours === "number" && followUpSnap.hourlyHours > 0
+            ? followUpSnap.hourlyHours
+            : currentHours,
+        inferred:
+          typeof followUpSnap.hourlyHours === "number" && followUpSnap.hourlyHours > 0
+            ? false
+            : currentInferred,
+        quote: followUpSnap.hourlyQuote || txt.slice(0, 90)
+      };
+    }
+
+    return {
+      isHourly: false,
+      hours: currentHours,
       inferred: currentInferred,
       quote: null
     };
@@ -493,6 +599,60 @@
         latestValue: nextMaint + " mos",
         quote: maintQuote,
         messageIndex: maintMsgIdx
+      });
+    }
+
+    // 2b. Hourly Engagement Hours diff
+    var baseHrs = typeof baselineSnap.hourlyHours === "number" ? baselineSnap.hourlyHours : null;
+    var nextHrs = typeof latestSnap.hourlyHours === "number" ? latestSnap.hourlyHours : null;
+    var hrsQuote = null;
+    var hrsMsgIdx = latestMsgIdx(followUps);
+    for (var hi = followUps.length - 1; hi >= 0; hi -= 1) {
+      var fHrs = resolveHourlyUpdate(
+        baseHrs,
+        baselineSnap.hourlyHoursInferred,
+        followUps[hi].text,
+        followUps[hi].snapshot
+      );
+      if (fHrs.quote && fHrs.hours !== null) {
+        hrsQuote = fHrs.quote;
+        hrsMsgIdx = followUps[hi].index;
+        break;
+      }
+    }
+    if (
+      nextHrs !== null &&
+      ((baseHrs !== null && nextHrs > baseHrs) || (baseHrs === null && !latestSnap.hourlyHoursInferred))
+    ) {
+      var hrDelta = baseHrs !== null ? Math.round((nextHrs - baseHrs) * 2) / 2 : 0;
+      diffs.push({
+        id: "diff_hours",
+        tagType: "scope_creep",
+        tagLabel: "+ SCOPE CREEP",
+        area: "Hours",
+        summary:
+          "Hours: " +
+          (baseHrs !== null ? baseHrs + " hrs" : "Fixed package") +
+          " -> " +
+          nextHrs +
+          " hrs" +
+          (hrDelta > 0 ? " (+" + hrDelta + " hrs added)" : " (hourly engagement)"),
+        baselineValue: baseHrs !== null ? baseHrs + " hrs" : "Package scope",
+        latestValue: nextHrs + " hrs",
+        quote: hrsQuote,
+        messageIndex: hrsMsgIdx
+      });
+    } else if (baseHrs !== null && nextHrs !== null && nextHrs < baseHrs) {
+      diffs.push({
+        id: "diff_hours_reduced",
+        tagType: "scope_update",
+        tagLabel: "~ SCOPE UPDATE",
+        area: "Hours",
+        summary: "Hours: " + baseHrs + " hrs -> " + nextHrs + " hrs",
+        baselineValue: baseHrs + " hrs",
+        latestValue: nextHrs + " hrs",
+        quote: hrsQuote,
+        messageIndex: hrsMsgIdx
       });
     }
 
@@ -796,6 +956,11 @@
     var runningMaint = base.maintenanceMonths;
     var runningMaintInferred = base.maintenanceInferred;
     var runningMaintPhrase = base.maintenancePhrase;
+    var runningIsHourly = Boolean(base.isHourly);
+    var runningHours = typeof base.hourlyHours === "number" ? base.hourlyHours : null;
+    var runningHoursInferred = Boolean(base.hourlyHoursInferred);
+    var runningHourlyQuote = base.hourlyQuote || null;
+    var runningHourlyRateCard = base.hourlyRateCard || null;
     var runningBudget = base.budgetNumber;
     var runningDeadline = base.detectedDeadline;
     var runningDeadlineIso = base.deadlineIso;
@@ -886,6 +1051,39 @@
           value: mVal,
           quote: mUpd.quote
         });
+      }
+
+      // 2b. Hourly hours & profile
+      var hUpd = resolveHourlyUpdate(
+        runningHours,
+        runningHoursInferred,
+        txt,
+        snap
+      );
+      if (hUpd.isHourly) {
+        runningIsHourly = true;
+        if (typeof hUpd.hours === "number" && hUpd.hours > 0) {
+          runningHours = hUpd.hours;
+          runningHoursInferred = hUpd.inferred;
+        }
+        if (hUpd.quote) {
+          runningHourlyQuote = hUpd.quote;
+        }
+        var hrTextVal =
+          runningHours !== null && runningHours > 0
+            ? runningHours + (runningHours === 1 ? " hour" : " hours") + " (hourly)"
+            : "Hourly engagement";
+        mergedDraft.scopePages = hrTextVal;
+        upsertConfirmed(/engagement\s*\/\s*hours/i, {
+          label: "Engagement / Hours",
+          value: hrTextVal,
+          quote: hUpd.quote || runningHourlyQuote || hrTextVal
+        });
+      }
+      if (snap.hourlyRateCard) {
+        runningHourlyRateCard = snap.hourlyRateCard;
+        var pConf = findConfirmedEntry(snap.confirmed, /engagement\s*profile/i);
+        if (pConf) upsertConfirmed(/engagement\s*profile/i, pConf);
       }
 
       // 3. Budget
@@ -1029,6 +1227,11 @@
       maintenanceMonths: runningMaint,
       maintenanceInferred: runningMaintInferred,
       maintenancePhrase: runningMaintPhrase,
+      isHourly: runningIsHourly,
+      hourlyHours: runningHours,
+      hourlyHoursInferred: runningHoursInferred,
+      hourlyQuote: runningHourlyQuote,
+      hourlyRateCard: runningHourlyRateCard,
       budgetNumber: runningBudget,
       detectedDeadline: runningDeadline,
       deadlineIso: runningDeadlineIso,

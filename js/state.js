@@ -186,6 +186,8 @@
       selectedTier: null,
       rateCard: "freelancer",
       hourlyRate: 1000,
+      hourlyHours: 8,
+      hourlyHoursInferred: true,
       bargainMode: false,
       lineItems: [],
       includeBuffer: false,
@@ -195,6 +197,7 @@
       manualOverrides: {
         pages: false,
         maintenanceMonths: false,
+        hours: false,
         packageOrTier: false,
         discount: false,
         budget: false
@@ -202,7 +205,9 @@
       syncedFromBrief: {
         pages: false,
         budget: false,
-        maintenanceMonths: false
+        maintenanceMonths: false,
+        hours: false,
+        rateCard: false
       }
     };
   }
@@ -336,6 +341,15 @@
       estimate.lineItems = Array.isArray(estimate.lineItems)
         ? estimate.lineItems
         : [];
+      var rawHours = Number(estimate.hourlyHours);
+      estimate.hourlyHours =
+        Number.isFinite(rawHours) && rawHours >= 0
+          ? Math.max(0, Math.min(500, Math.round(rawHours * 2) / 2))
+          : 8;
+      estimate.hourlyHoursInferred =
+        estimate.hourlyHoursInferred !== undefined
+          ? Boolean(estimate.hourlyHoursInferred)
+          : true;
       var rawPct = Number(estimate.discountPercent);
       estimate.discountPercent = Number.isFinite(rawPct)
         ? Math.max(0, Math.min(100, Math.round(rawPct)))

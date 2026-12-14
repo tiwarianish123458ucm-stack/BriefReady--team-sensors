@@ -153,13 +153,13 @@
       });
     }
 
-    // 1. Scope / Pages
-    var scopeConf = findConfirmed(/scope|pages|project\s*type/i);
+    // 1. Scope / Pages / Engagement
+    var scopeConf = findConfirmed(/scope|pages|engagement\s*\/\s*hours|project\s*type/i);
     var scopeUnc = findUnclear(/zomato|simple|modern|clean|scope/i);
-    var scopeMiss = findMissing(/scope|page/i);
+    var scopeMiss = findMissing(/scope|page|estimated\s*hours/i);
     var scopeOverride =
-      findOverrideStatus(overrides, "conf_", /Scope|Project Type/i) ||
-      findOverrideStatus(overrides, "miss_", /Scope|page/i);
+      findOverrideStatus(overrides, "conf_", /Scope|Engagement|Project Type/i) ||
+      findOverrideStatus(overrides, "miss_", /Scope|page|estimated\s*hours/i);
     var scopeStatus = scopeOverride
       ? normalizeStatusLabel(scopeOverride)
       : scopeConf && !scopeMiss

@@ -144,7 +144,23 @@
     modern: ["modern", "modrn", "modren"],
     simple: ["simple", "simpl", "simpel"],
     urgent: ["urgent", "urgnt", "urgen", "urgently", "urgentl"],
-    quick: ["quick", "quik", "quickly", "quikly"]
+    quick: ["quick", "quik", "quickly", "quikly"],
+    student: ["student", "studnt", "studet", "stuent", "students"],
+    college: ["college", "colleg", "colege", "collage", "colleges"],
+    university: ["university", "univeristy", "univrsity", "universty"],
+    academic: ["academic", "acadmic", "acedemic", "academics"],
+    assignment: ["assignment", "assignmnt", "asignment", "asignmnt", "assignments"],
+    capstone: ["capstone", "capston", "capstne"],
+    freelancer: ["freelancer", "frelancer", "freelancr", "freelance", "freelancers"],
+    entrepreneur: ["entrepreneur", "entreprneur", "entreprenuer", "entreprener", "entrepreneurs"],
+    independent: ["independent", "independnt", "independant", "indepndent"],
+    startup: ["startup", "startp", "strtup", "startups"],
+    agency: ["agency", "ageny", "agncy", "agecy", "agencies"],
+    enterprise: ["enterprise", "enterpris", "entprise", "enterprize"],
+    company: ["company", "compny", "comapny", "compnay", "companies"],
+    senior: ["senior", "senor", "senir"],
+    hours: ["hours", "hour", "hrs", "hr", "hurs", "houres", "hors"],
+    hourly: ["hourly", "houry", "hrly"]
   };
 
   var VARIANT_LOOKUP = (function () {
@@ -388,12 +404,42 @@
       )
     );
 
+    var hourlyEngagement =
+      global.BriefEstimator &&
+      typeof global.BriefEstimator.detectHourlyEngagement === "function"
+        ? global.BriefEstimator.detectHourlyEngagement(text)
+        : { isHourly: false, hours: null, hoursInferred: true, quote: null };
+    var hourlyProfile =
+      global.BriefEstimator &&
+      typeof global.BriefEstimator.detectHourlyProfile === "function"
+        ? global.BriefEstimator.detectHourlyProfile(text)
+        : { rateCard: null, rate: null, label: null, quote: null };
+
     var scopePagesValue = "To be confirmed";
     if (pageCountMatch) {
       var pageQuote = pageCountMatch[1].trim();
       confirmed.push({ label: "Scope / Pages", value: pageQuote, quote: pageQuote });
       scopePagesValue = pageQuote;
       pillarsConfirmed += 1;
+    } else if (hourlyEngagement && hourlyEngagement.isHourly) {
+      var hrVal =
+        typeof hourlyEngagement.hours === "number" && hourlyEngagement.hours > 0
+          ? hourlyEngagement.hours + (hourlyEngagement.hours === 1 ? " hour" : " hours") + " (hourly)"
+          : "Hourly engagement";
+      confirmed.push({
+        label: "Engagement / Hours",
+        value: hrVal,
+        quote: hourlyEngagement.quote
+      });
+      scopePagesValue = hrVal;
+      if (typeof hourlyEngagement.hours === "number" && hourlyEngagement.hours > 0) {
+        pillarsConfirmed += 1;
+      } else {
+        missing.push({
+          item: "Exact estimated hours",
+          reason: "Hourly engagement was mentioned, but total hours were not stated."
+        });
+      }
     } else if (websiteForMatch) {
       var siteQuote = websiteForMatch[1].trim();
       confirmed.push({ label: "Project Type", value: siteQuote, quote: siteQuote });
@@ -406,6 +452,14 @@
       missing.push({
         item: "Scope / Page count",
         reason: "No pages, screens, or deliverables list was provided."
+      });
+    }
+
+    if (hourlyProfile && hourlyProfile.rateCard && hourlyProfile.quote) {
+      confirmed.push({
+        label: "Client / Engagement Profile",
+        value: hourlyProfile.label,
+        quote: hourlyProfile.quote
       });
     }
 
@@ -687,7 +741,11 @@
           ? websiteForMatch[1].trim()
           : pageCountMatch
             ? "Website / Portfolio"
-            : "To be confirmed",
+            : hourlyEngagement && hourlyEngagement.isHourly
+              ? hourlyProfile && hourlyProfile.rateCard === "student"
+                ? "Academic / Student Hourly Project"
+                : "Hourly Project Engagement"
+              : "To be confirmed",
         scopePages: scopePagesValue,
         coreFeatures: coreFeaturesValue,
         contentOwner: contentOwnerValue,
@@ -700,6 +758,13 @@
       budgetNumber: budgetNumber,
       isNegotiationRequest: Boolean(adjDetected.isNegotiation),
       maintenanceMonths: !maintInfo.inferred ? maintInfo.months : null,
+      hourlyHours:
+        hourlyEngagement && typeof hourlyEngagement.hours === "number"
+          ? hourlyEngagement.hours
+          : null,
+      isHourlyEngagement: Boolean(hourlyEngagement && hourlyEngagement.isHourly),
+      hourlyProfile:
+        hourlyProfile && hourlyProfile.rateCard ? hourlyProfile.rateCard : null,
       detectedDeadline: detectedDeadline
     };
   }

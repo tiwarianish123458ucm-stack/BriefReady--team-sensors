@@ -2980,7 +2980,7 @@
               '" value="' +
               esc(item.label) +
               '" />' +
-              (item.source === "brief"
+              (item.source === "brief" || item.source === "brief_hours"
                 ? '<span class="tag-brief">From Brief</span>'
                 : item.source === "maintenance" &&
                     curSynced.maintenanceMonths &&
@@ -3035,6 +3035,30 @@
     var maintPreviewTotal =
       pl.maintenanceMonths > 0 ? pl.maintenanceMonths * effMaintRate : 0;
 
+    function getHourlyWorkHours(estObj) {
+      var list = (estObj && estObj.lineItems) || [];
+      var nonMaint = list.filter(function (it) {
+        return it && it.source !== "maintenance";
+      });
+      if (nonMaint.length === 0) {
+        var fb = Number(estObj && estObj.hourlyHours);
+        return Number.isFinite(fb) && fb >= 0 ? Math.round(fb * 10) / 10 : 8;
+      }
+      var rateVal = Number(estObj && estObj.hourlyRate) || hourlyRate || 1000;
+      var sumHrs = nonMaint.reduce(function (sum, it) {
+        if (!it.included) return sum;
+        var h = Number(it.hours);
+        if (Number.isFinite(h) && h > 0) return sum + h;
+        var a = Number(it.amount);
+        if (Number.isFinite(a) && a > 0 && rateVal > 0) return sum + a / rateVal;
+        return sum;
+      }, 0);
+      return Math.round(sumHrs * 10) / 10;
+    }
+
+    var projHoursVal = getHourlyWorkHours(estimate);
+    var projHoursAmount = Math.round(projHoursVal * hourlyRate);
+
     var discountsHtml = Est.DISCOUNT_OPTIONS.map(function (pct) {
       return (
         '<button type="button" class="discount-btn' +
@@ -3066,7 +3090,11 @@
       "</div>" +
       '<div class="rate-bar">' +
       '<div class="rate-bar-left">' +
-      '<span class="rate-card-label">Rate card</span>' +
+      '<span class="rate-card-label price-list-label-with-badge"><span>Rate card</span>' +
+      (syncedFlags.rateCard && !overrideFlags.packageOrTier
+        ? '<span id="rateCardSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</span>" +
       '<div class="segmented-control" role="group" aria-label="Rate card preset">' +
       ratePillsHtml +
       "</div>" +
@@ -3082,6 +3110,33 @@
       "</label>" +
       "</div>" +
       '<div class="card-pad">' +
+      '<div class="hourly-maint-bar">' +
+      '<div class="hourly-maint-left">' +
+      '<label for="hr-projectHours" class="rate-card-label price-list-label-with-badge"><span>Hours</span>' +
+      (syncedFlags.hours && !overrideFlags.hours
+        ? '<span id="hrHoursSyncedBadge" class="synced-brief-badge">Synced from brief</span>'
+        : "") +
+      "</label>" +
+      '<span id="hrHoursPreview" class="hourly-maint-preview">' +
+      esc(projHoursVal) +
+      " hrs × " +
+      esc(Est.formatINR(hourlyRate)) +
+      "/hr = " +
+      esc(Est.formatINR(projHoursAmount)) +
+      "</span>" +
+      "</div>" +
+      '<div class="hourly-maint-controls">' +
+      '<input id="hr-projectHoursRange" type="range" min="0" max="200" step="0.5" class="maint-slider" value="' +
+      esc(Math.min(200, projHoursVal)) +
+      '" aria-label="Hourly project hours slider" />' +
+      '<div class="num-box" style="width:94px;flex-shrink:0;">' +
+      '<input id="hr-projectHours" type="number" min="0" max="500" step="0.5" value="' +
+      esc(projHoursVal) +
+      '" aria-label="Project hours" />' +
+      '<span style="margin-left:3px;">hrs</span>' +
+      "</div>" +
+      "</div>" +
+      "</div>" +
       '<div class="hourly-maint-bar">' +
       '<div class="hourly-maint-left">' +
       '<label for="hr-maintenanceMonths" class="rate-card-label price-list-label-with-badge"><span>Maintenance months</span>' +
@@ -3255,7 +3310,11 @@
               budgetAdjustFeedback = pFit.feedback;
               nextDiscToSync = pFit.discountPercent;
             } else {
-              if (curOver.packageOrTier) {
+              var hasExplicitWorkItems =
+                (curEst.lineItems || []).some(function (i) {
+                  return i && (i.source === "brief_hours" || i.source === "custom") && i.included && Number(i.amount) > 0;
+                }) || Boolean(curSync.hours);
+              if (curOver.packageOrTier || hasExplicitWorkItems) {
                 var hrBaseTotals = Est.calculateEstimateTotals(
                   Object.assign({}, curEst, { discountPercent: 0 }),
                   0
@@ -3438,10 +3497,10 @@
                 : "Adjusted plan within capability tier to fit " + Est.formatINR(target) + "."
           );
         } else {
-          var hasCustomItems = (cur.estimate.lineItems || []).some(function (i) {
-            return i && i.source === "custom" && i.included && i.amount > 0;
+          var hasBriefOrCustomItems = (cur.estimate.lineItems || []).some(function (i) {
+            return i && (i.source === "brief_hours" || i.source === "custom") && i.included && Number(i.amount) > 0;
           });
-          if (!hasCustomItems && !cur.estimate.selectedTier) {
+          if (!hasBriefOrCustomItems && !cur.estimate.selectedTier) {
             var hourlyFit = computeHourlyTierFit(
               target,
               cur.confirmed,
@@ -3469,21 +3528,75 @@
             return;
           }
 
+          // Strip inferred maintenance first if over budget
+          var curPlAdj = Est.normalizePriceList(cur.estimate.priceList);
+          var adjLineItems = (cur.estimate.lineItems || []).slice();
+          var removedInferredMaint = false;
+          var preStripTotals = Est.calculateEstimateTotals(
+            Object.assign({}, cur.estimate, { lineItems: adjLineItems, discountPercent: 0 }),
+            0
+          );
+          if (
+            preStripTotals.baseSubtotal > target &&
+            curPlAdj.maintenanceMonthsInferred &&
+            adjLineItems.some(function (i) { return i && i.source === "maintenance" && i.included; })
+          ) {
+            adjLineItems = adjLineItems.filter(function (i) { return !i || i.source !== "maintenance"; });
+            removedInferredMaint = true;
+          }
+
+          var curRateAdj = Number(cur.estimate.hourlyRate) || 1000;
           var curTotals = Est.calculateEstimateTotals(
-            Object.assign({}, cur.estimate, { discountPercent: 0 }),
+            Object.assign({}, cur.estimate, { lineItems: adjLineItems, discountPercent: 0 }),
             0
           );
           var discPct = Est.calculateDiscountPercentForBudget(
             curTotals.baseSubtotal,
             target
           );
+
+          var adjustedWorkHoursNote = "";
+          var nextHourlyHoursAdj = cur.estimate.hourlyHours;
+          var primaryBriefItem = adjLineItems.find(function (i) {
+            return i && i.source === "brief_hours" && i.included;
+          });
+
+          if (discPct > 35 && primaryBriefItem && Number(primaryBriefItem.hours) > 1 && curRateAdj > 0) {
+            var otherFixedSubtotal = adjLineItems.reduce(function (s, i) {
+              if (!i || !i.included || i.id === primaryBriefItem.id) return s;
+              return s + (Number(i.amount) || 0);
+            }, 0);
+            var targetForWork = Math.max(curRateAdj, target - otherFixedSubtotal);
+            var oldHrs = Number(primaryBriefItem.hours) || 0;
+            var fitHrs = Math.max(1, Math.floor((targetForWork / curRateAdj) * 2) / 2);
+            if (fitHrs < oldHrs) {
+              adjLineItems = adjLineItems.map(function (i) {
+                return i.id === primaryBriefItem.id
+                  ? Object.assign({}, i, {
+                      hours: fitHrs,
+                      amount: Math.round(fitHrs * curRateAdj)
+                    })
+                  : i;
+              });
+              nextHourlyHoursAdj = fitHrs;
+              adjustedWorkHoursNote = "Adjusted hours from " + oldHrs + " hrs to " + fitHrs + " hrs";
+              curTotals = Est.calculateEstimateTotals(
+                Object.assign({}, cur.estimate, { lineItems: adjLineItems, discountPercent: 0 }),
+                0
+              );
+              discPct = Est.calculateDiscountPercentForBudget(curTotals.baseSubtotal, target);
+            }
+          }
+
           var newTotals = Est.calculateEstimateTotals(
-            Object.assign({}, cur.estimate, { discountPercent: discPct }),
+            Object.assign({}, cur.estimate, { lineItems: adjLineItems, discountPercent: discPct }),
             0
           );
           State.setState(function (prev) {
             return Object.assign({}, prev, {
               estimate: Object.assign({}, prev.estimate, {
+                lineItems: adjLineItems,
+                hourlyHours: nextHourlyHoursAdj,
                 bargainMode: discPct > 0 ? true : prev.estimate.bargainMode,
                 discountPercent: discPct,
                 priceAdjustmentMode: "auto",
@@ -3493,15 +3606,24 @@
               })
             });
           });
+          var hrFbParts = [];
+          if (adjustedWorkHoursNote) hrFbParts.push(adjustedWorkHoursNote);
+          if (removedInferredMaint) hrFbParts.push("removed default maintenance");
+          if (discPct > 0) {
+            hrFbParts.push(
+              "applied " +
+                discPct +
+                "% discount (-" +
+                Est.formatINR(newTotals.discountAmount) +
+                ")"
+            );
+          }
           budgetAdjustFeedback = {
             warn: false,
             text:
-              discPct > 0
-                ? "Applied " +
-                  discPct +
-                  "% discount (-" +
-                  Est.formatINR(newTotals.discountAmount) +
-                  ") on " +
+              hrFbParts.length > 0
+                ? hrFbParts.join(" & ").replace(/^[a-z]/, function (c) { return c.toUpperCase(); }) +
+                  " on " +
                   Est.formatINR(newTotals.baseSubtotal) +
                   " subtotal to match " +
                   Est.formatINR(target) +
@@ -3857,10 +3979,14 @@
               b.setAttribute("aria-pressed", isAct ? "true" : "false");
             });
 
+          var rateCardBadge = document.getElementById("rateCardSyncedBadge");
+          if (rateCardBadge) rateCardBadge.remove();
+
           var rateInp = document.getElementById("hourlyRateInput");
           if (rateInp) rateInp.value = String(card.rate);
 
-          var updatedItems = State.getState().estimate.lineItems;
+          var curEstAfterCard = State.getState().estimate;
+          var updatedItems = curEstAfterCard.lineItems;
           updatedItems.forEach(function (it) {
             var amtInput = els.costContent.querySelector(
               '[data-est-amount="' + it.id + '"]'
@@ -3874,6 +4000,7 @@
               amtInput.value = String(it.amount);
             }
           });
+          syncProjectHoursControlsUI(curEstAfterCard, true);
           updateCostSummaryNumbers();
         });
       });
@@ -3910,7 +4037,8 @@
           });
         });
         // Update displayed row amounts without re-rendering focused hourly input
-        var items = State.getState().estimate.lineItems;
+        var curEstAfterRate = State.getState().estimate;
+        var items = curEstAfterRate.lineItems;
         items.forEach(function (it) {
           var amtInput = els.costContent.querySelector(
             '[data-est-amount="' + it.id + '"]'
@@ -3924,8 +4052,147 @@
             amtInput.value = String(it.amount);
           }
         });
+        syncProjectHoursControlsUI(curEstAfterRate, true);
         updateCostSummaryNumbers();
       });
+
+    function syncProjectHoursControlsUI(estObj, keepBadge) {
+      var hrs = getHourlyWorkHours(estObj);
+      var rateVal = Number(estObj && estObj.hourlyRate) || 1000;
+      var amt = Math.round(hrs * rateVal);
+
+      var hrNum = document.getElementById("hr-projectHours");
+      if (hrNum && hrNum !== document.activeElement) hrNum.value = String(hrs);
+      var hrRange = document.getElementById("hr-projectHoursRange");
+      if (hrRange && hrRange !== document.activeElement) {
+        hrRange.value = String(Math.min(200, hrs));
+      }
+      var hrPrev = document.getElementById("hrHoursPreview");
+      if (hrPrev) {
+        hrPrev.textContent =
+          hrs + " hrs × " + Est.formatINR(rateVal) + "/hr = " + Est.formatINR(amt);
+      }
+      if (!keepBadge) {
+        var bEl = document.getElementById("hrHoursSyncedBadge");
+        if (bEl) bEl.remove();
+      }
+    }
+
+    function applyProjectHoursChange(rawHoursVal) {
+      var clampedHrs = Math.max(
+        0,
+        Math.min(500, Math.round((Number(rawHoursVal) || 0) * 2) / 2)
+      );
+      var targetRowId = null;
+      var targetRowNewHrs = clampedHrs;
+      var targetRowNewAmt = 0;
+      var needsTableRebuild = false;
+
+      State.setState(function (prev) {
+        var prevEst = prev.estimate;
+        var rate = Number(prevEst.hourlyRate) > 0 ? Number(prevEst.hourlyRate) : 1000;
+        var items = Array.isArray(prevEst.lineItems) ? prevEst.lineItems.slice() : [];
+        var workItems = items.filter(function (it) {
+          return it && it.source !== "maintenance";
+        });
+
+        if (workItems.length === 0) {
+          var newId = State.makeId("est");
+          targetRowId = newId;
+          targetRowNewHrs = clampedHrs;
+          targetRowNewAmt = Math.round(clampedHrs * rate);
+          items.unshift({
+            id: newId,
+            label: "Hourly project work",
+            hours: clampedHrs,
+            amount: targetRowNewAmt,
+            included: true,
+            source: "brief_hours"
+          });
+          needsTableRebuild = true;
+        } else {
+          var primary =
+            workItems.find(function (it) { return it.source === "brief_hours"; }) ||
+            workItems.find(function (it) { return it.included; }) ||
+            workItems[0];
+          var otherHours = workItems.reduce(function (s, it) {
+            if (!it.included || it.id === primary.id) return s;
+            return s + (Number(it.hours) || 0);
+          }, 0);
+          var assignedHrs = Math.max(0, Math.round((clampedHrs - otherHours) * 2) / 2);
+          targetRowId = primary.id;
+          targetRowNewHrs = assignedHrs;
+          targetRowNewAmt = Math.round(assignedHrs * rate);
+          items = items.map(function (it) {
+            return it.id === primary.id
+              ? Object.assign({}, it, {
+                  hours: assignedHrs,
+                  amount: targetRowNewAmt,
+                  included: assignedHrs > 0 ? true : it.included
+                })
+              : it;
+          });
+        }
+
+        var nextMode = nextManualAdjMode(prevEst);
+        return Object.assign({}, prev, {
+          estimate: Object.assign({}, prevEst, {
+            hourlyHours: clampedHrs,
+            hourlyHoursInferred: false,
+            lineItems: items,
+            priceAdjustmentMode: nextMode,
+            manualOverrides: Object.assign({}, prevEst.manualOverrides, {
+              hours: true
+            }),
+            syncedFromBrief: Object.assign({}, prevEst.syncedFromBrief, {
+              hours: false
+            })
+          })
+        });
+      });
+
+      var updatedEst = State.getState().estimate;
+      if (needsTableRebuild) {
+        var hostEl = document.getElementById("hourlyTableHost");
+        if (hostEl) {
+          hostEl.innerHTML = buildHourlyTableHtml(
+            updatedEst,
+            Number(updatedEst.hourlyRate) || 1000,
+            updatedEst.syncedFromBrief || {},
+            updatedEst.manualOverrides || {}
+          );
+          wireHourlyTableRows();
+        }
+      } else if (targetRowId) {
+        var rowHrsInp = els.costContent.querySelector(
+          '[data-est-hours="' + targetRowId + '"]'
+        );
+        if (rowHrsInp && rowHrsInp !== document.activeElement) {
+          rowHrsInp.value = targetRowNewHrs === 0 ? "" : String(targetRowNewHrs);
+        }
+        var rowAmtInp = els.costContent.querySelector(
+          '[data-est-amount="' + targetRowId + '"]'
+        );
+        if (rowAmtInp && rowAmtInp !== document.activeElement) {
+          rowAmtInp.value = targetRowNewAmt === 0 ? "" : String(targetRowNewAmt);
+        }
+      }
+      syncProjectHoursControlsUI(updatedEst, false);
+      updateCostSummaryNumbers();
+    }
+
+    var hrProjHoursInp = document.getElementById("hr-projectHours");
+    if (hrProjHoursInp) {
+      hrProjHoursInp.addEventListener("input", function () {
+        applyProjectHoursChange(hrProjHoursInp.value);
+      });
+    }
+    var hrProjHoursRange = document.getElementById("hr-projectHoursRange");
+    if (hrProjHoursRange) {
+      hrProjHoursRange.addEventListener("input", function () {
+        applyProjectHoursChange(hrProjHoursRange.value);
+      });
+    }
 
     // Wire quick tier pills (toggleable / deselectable on second click)
     els.costContent.querySelectorAll("[data-tier]").forEach(function (btn) {
@@ -4111,6 +4378,7 @@
           });
           var amtInput = host.querySelector('[data-est-amount="' + id + '"]');
           if (amtInput) amtInput.value = nextAmt === 0 ? "" : String(nextAmt);
+          syncProjectHoursControlsUI(State.getState().estimate, true);
           updateCostSummaryNumbers();
         });
       });
@@ -4141,6 +4409,7 @@
           });
           var hrsInput = host.querySelector('[data-est-hours="' + id + '"]');
           if (hrsInput) hrsInput.value = nextHrs === 0 ? "" : String(nextHrs);
+          syncProjectHoursControlsUI(State.getState().estimate, true);
           updateCostSummaryNumbers();
         });
       });
@@ -5195,9 +5464,10 @@
     var prevEst = prev.estimate || {};
 
     // Always clear previous manual lock flags on brief review / thread re-audit
-    // and re-sync Cost Estimate strictly: Step A (pages) -> Step B (maintenance) -> Step C (subtotal) -> Step D (discount %).
+    // and re-sync Cost Estimate strictly: Mode (Packages vs Hourly) -> Sub-category/Pages/Hours -> Maintenance -> Subtotal -> Discount %.
     var freshOverrides = {
       pages: false,
+      hours: false,
       maintenanceMonths: false,
       packageOrTier: false,
       discount: false,
@@ -5214,9 +5484,29 @@
     var nextCalendarEvents = keepCalOnSame ? prev.calendarEvents : [];
     var prevPl = Est.normalizePriceList(prevEst.priceList);
 
-    // Step A: pageCount
+    // Step A: pageCount & hourly detection
     var nextPages = latest.pageCount;
     var nextPagesInferred = latest.pagesInferred;
+
+    var hourlyInfo = Est.detectHourlyEngagement
+      ? Est.detectHourlyEngagement(stitched.stitchedText)
+      : { isHourly: false, hours: null, hoursInferred: true, quote: null };
+    if (!hourlyInfo.isHourly && latest && latest.isHourly) {
+      hourlyInfo = {
+        isHourly: true,
+        hours: typeof latest.hourlyHours === "number" ? latest.hourlyHours : null,
+        hoursInferred: Boolean(latest.hourlyHoursInferred),
+        quote: latest.hourlyQuote || null
+      };
+    }
+
+    var hourlyProf = Est.detectHourlyProfile
+      ? Est.detectHourlyProfile(stitched.stitchedText)
+      : { rateCard: null, rate: null, label: null, quote: null };
+    var resolvedRateCardId =
+      (hourlyProf && hourlyProf.rateCard) ||
+      (latest && latest.hourlyRateCard) ||
+      null;
 
     // Step B: maintenanceMonths
     var nextMaintMonths = latest.maintenanceMonths;
@@ -5232,7 +5522,7 @@
     var nextSyncedPages = !nextPagesInferred;
     var nextSyncedMaint = !nextMaintInferred;
 
-    // Step C & D: Capability Tier -> Subtotal -> clientBudget discount %
+    // Step C & D: Mode (Hourly vs Packages) -> Tier/Rate Card/Hours -> Subtotal -> clientBudget discount %
     var detectedBudget = latest.budgetNumber;
     var nextClientBudget =
       detectedBudget !== null ? String(detectedBudget) : "";
@@ -5245,6 +5535,24 @@
     var nextRecommendedPackage = tierRec ? tierRec.tier : "standard";
     var nextPackageCapabilityReason = tierRec ? tierRec.reason : "";
 
+    var nextCostMode = hourlyInfo.isHourly ? "hourly" : "packages";
+    var nextRateCard = resolvedRateCardId || "freelancer";
+    var rateCardObj = Est.RATE_CARDS.find(function (rc) {
+      return rc.id === nextRateCard;
+    });
+    var nextHourlyRate = rateCardObj ? rateCardObj.rate : 1000;
+    var nextSyncedRateCard = Boolean(resolvedRateCardId);
+
+    var explicitHours =
+      typeof hourlyInfo.hours === "number" && hourlyInfo.hours > 0
+        ? hourlyInfo.hours
+        : typeof latest.hourlyHours === "number" && latest.hourlyHours > 0
+          ? latest.hourlyHours
+          : null;
+    var nextHourlyHours = explicitHours !== null ? explicitHours : 8;
+    var nextHourlyHoursInferred = explicitHours === null;
+    var nextSyncedHours = hourlyInfo.isHourly && explicitHours !== null;
+
     var nextSelectedPackage = nextRecommendedPackage;
     var nextSelectedTier = null;
     var nextLineItems = [];
@@ -5252,7 +5560,95 @@
     var nextDiscountPercent = 0;
     var nextPriceAdjustmentMode = "none";
 
-    if (detectedBudget !== null) {
+    if (nextCostMode === "hourly") {
+      var projLabelRaw =
+        latest.draftFields &&
+        latest.draftFields.projectType &&
+        !/^to be confirmed$/i.test(latest.draftFields.projectType)
+          ? latest.draftFields.projectType
+          : resolvedRateCardId === "student"
+            ? "Academic / Student Project Work"
+            : resolvedRateCardId === "agency"
+              ? "Agency / Senior Team Engagement"
+              : "Hourly Project Work";
+
+      nextLineItems = [
+        {
+          id: State.makeId("est"),
+          label: projLabelRaw,
+          hours: nextHourlyHours,
+          amount: Math.round(nextHourlyHours * nextHourlyRate),
+          included: true,
+          source: "brief_hours"
+        }
+      ];
+      if (!nextMaintInferred && nextMaintMonths > 0) {
+        nextLineItems = Est.syncMaintenanceLineItem(
+          nextLineItems,
+          nextPl,
+          nextHourlyRate
+        );
+      }
+
+      if (detectedBudget !== null) {
+        var hrBaseTotals = Est.calculateEstimateTotals(
+          {
+            lineItems: nextLineItems,
+            hourlyRate: nextHourlyRate,
+            discountPercent: 0
+          },
+          0
+        );
+        nextDiscountPercent = Est.calculateDiscountPercentForBudget(
+          hrBaseTotals.baseSubtotal,
+          detectedBudget
+        );
+        nextBargainMode = nextDiscountPercent > 0;
+        nextPriceAdjustmentMode = "auto";
+        var hrFinalTotals = Est.calculateEstimateTotals(
+          {
+            lineItems: nextLineItems,
+            hourlyRate: nextHourlyRate,
+            discountPercent: nextDiscountPercent
+          },
+          0
+        );
+        var tierShortName = rateCardObj ? rateCardObj.label : "Independent";
+        budgetAdjustFeedback = {
+          warn: false,
+          text:
+            nextDiscountPercent > 0
+              ? "Switched to Hourly (" +
+                tierShortName +
+                " @ " +
+                Est.formatINR(nextHourlyRate) +
+                "/hr × " +
+                nextHourlyHours +
+                " hrs = " +
+                Est.formatINR(hrFinalTotals.baseSubtotal) +
+                ") with " +
+                nextDiscountPercent +
+                "% discount (-" +
+                Est.formatINR(hrFinalTotals.discountAmount) +
+                ") to match client's " +
+                Est.formatINR(detectedBudget) +
+                " budget."
+              : "Switched to Hourly (" +
+                tierShortName +
+                " @ " +
+                Est.formatINR(nextHourlyRate) +
+                "/hr × " +
+                nextHourlyHours +
+                " hrs = " +
+                Est.formatINR(hrFinalTotals.baseSubtotal) +
+                ") within " +
+                Est.formatINR(detectedBudget) +
+                " budget (0% discount)."
+        };
+      } else {
+        budgetAdjustFeedback = null;
+      }
+    } else if (detectedBudget !== null) {
       var pkgFit = computePackagesBudgetFit(
         nextPl,
         detectedBudget,
@@ -5264,19 +5660,16 @@
       var hourlyFit = computeHourlyTierFit(
         detectedBudget,
         latest.confirmed,
-        prevEst.hourlyRate,
+        nextHourlyRate,
         nextPl
       );
       nextSelectedTier = hourlyFit.selectedTier;
       nextLineItems = hourlyFit.lineItems;
 
-      var activeModeFit =
-        prevEst.costMode === "hourly" ? hourlyFit : pkgFit;
-
-      nextDiscountPercent = activeModeFit.discountPercent;
-      nextBargainMode = activeModeFit.discountPercent > 0;
+      nextDiscountPercent = pkgFit.discountPercent;
+      nextBargainMode = pkgFit.discountPercent > 0;
       nextPriceAdjustmentMode = "auto";
-      budgetAdjustFeedback = activeModeFit.feedback;
+      budgetAdjustFeedback = pkgFit.feedback;
     } else if (!nextMaintInferred || !nextPagesInferred) {
       nextSelectedPackage = nextRecommendedPackage;
       nextSelectedTier = !nextPagesInferred
@@ -5285,7 +5678,7 @@
       nextLineItems = Est.buildLineItemsForTier(
         nextSelectedTier,
         latest.confirmed,
-        prevEst.hourlyRate,
+        nextHourlyRate,
         nextPl
       );
       budgetAdjustFeedback = null;
@@ -5295,7 +5688,7 @@
       nextLineItems = Est.syncMaintenanceLineItem(
         Est.extractConfirmedBriefLineItems(latest.confirmed),
         nextPl,
-        prevEst.hourlyRate
+        nextHourlyRate
       );
       budgetAdjustFeedback = null;
     }
@@ -5317,6 +5710,11 @@
       questions: latest.questions,
       urgency: urgency,
       estimate: Object.assign({}, prevEst, {
+        costMode: nextCostMode,
+        rateCard: nextRateCard,
+        hourlyRate: nextHourlyRate,
+        hourlyHours: nextHourlyHours,
+        hourlyHoursInferred: nextHourlyHoursInferred,
         selectedPackage: nextSelectedPackage,
         recommendedPackage: nextRecommendedPackage,
         packageCapabilityReason: nextPackageCapabilityReason,
@@ -5331,6 +5729,8 @@
         manualOverrides: freshOverrides,
         syncedFromBrief: {
           pages: nextSyncedPages,
+          hours: nextSyncedHours,
+          rateCard: nextSyncedRateCard,
           budget: nextSyncedBudget,
           maintenanceMonths: nextSyncedMaint
         }
@@ -5644,11 +6044,17 @@
         perPage: prof.perPageRate,
         maintenancePerMonth: prof.maintenanceRate
       });
-      var nextLineItems = Est.syncMaintenanceLineItem(
-        prevEst.lineItems,
-        nextPl,
-        prevEst.hourlyRate
-      );
+      var hasMaintRow = (prevEst.lineItems || []).some(function (it) {
+        return it && it.source === "maintenance";
+      });
+      var nextLineItems =
+        prevEst.costMode === "hourly" && nextPl.maintenanceMonthsInferred && !hasMaintRow
+          ? prevEst.lineItems
+          : Est.syncMaintenanceLineItem(
+              prevEst.lineItems,
+              nextPl,
+              prevEst.hourlyRate
+            );
 
       var nextSelectedPackage = prevEst.selectedPackage;
       var nextSelectedTier = prevEst.selectedTier;

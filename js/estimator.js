@@ -535,9 +535,11 @@
 
     var tier = "standard";
     var reason = "Standard scope (Design & Maintenance)";
-    if (hasBackend && hasDomainHosting) {
+    if (hasDomainHosting) {
       tier = "premium";
-      reason = "Recommended for Backend + Domain & Hosting scope";
+      reason = hasBackend
+        ? "Recommended for Backend + Domain & Hosting scope"
+        : "Recommended for Domain & Hosting scope";
     } else if (hasBackend) {
       tier = "medium";
       reason = "Recommended for Backend scope";
