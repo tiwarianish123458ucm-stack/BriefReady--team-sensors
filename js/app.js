@@ -8,6 +8,7 @@
   var Est = global.BriefEstimator;
   var Diff = global.BriefDiff;
   var Pdf = global.BriefPdf;
+  var ReviewLink = global.BriefReviewLink;
   var Voice = global.BriefVoice;
 
   var ICONS = {
@@ -36,7 +37,15 @@
     calendar:
       '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>',
     download:
-      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>'
+      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>',
+    link:
+      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+    check:
+      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+    whatsapp:
+      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
+    mail:
+      '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>'
   };
 
   function esc(str) {
@@ -54,11 +63,29 @@
   var toastTimer = null;
 
   var els = {
+    topNav: document.querySelector(".top-nav"),
+    pageShell: document.querySelector(".page-shell"),
+    clientReviewView: document.getElementById("clientReviewView"),
     brandHomeBtn: document.getElementById("brandHomeBtn"),
     topTabBar: document.getElementById("topTabBar"),
     topTabIndicator: document.getElementById("topTabIndicator"),
     calTabDot: document.getElementById("calTabDot"),
+    studioSettingsBtn: document.getElementById("studioSettingsBtn"),
     newBriefBtn: document.getElementById("newBriefBtn"),
+    studioSettingsModal: document.getElementById("studioSettingsModal"),
+    closeStudioSettingsBtn: document.getElementById("closeStudioSettingsBtn"),
+    cancelStudioSettingsBtn: document.getElementById("cancelStudioSettingsBtn"),
+    resetStudioSettingsBtn: document.getElementById("resetStudioSettingsBtn"),
+    studioSettingsForm: document.getElementById("studioSettingsForm"),
+    profStudioName: document.getElementById("profStudioName"),
+    profContactEmail: document.getElementById("profContactEmail"),
+    profContactPhone: document.getElementById("profContactPhone"),
+    profPaymentDetails: document.getElementById("profPaymentDetails"),
+    profCurrency: document.getElementById("profCurrency"),
+    profPerPageRate: document.getElementById("profPerPageRate"),
+    profMaintenanceRate: document.getElementById("profMaintenanceRate"),
+    profPerPageCur: document.getElementById("profPerPageCur"),
+    profMaintCur: document.getElementById("profMaintCur"),
     particleCanvas: document.getElementById("particleCanvas"),
     briefView: document.getElementById("briefView"),
     costView: document.getElementById("costView"),
@@ -82,6 +109,7 @@
   };
 
   function showToast(message) {
+    if (!message) return;
     els.toast.textContent = message;
     els.toast.classList.remove("hidden");
     clearTimeout(toastTimer);
@@ -90,22 +118,23 @@
     }, 2400);
   }
 
-  function copyToClipboard(text, successMsg) {
+  function copyToClipboard(text, successMsg, onSuccess) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(
         function () {
-          showToast(successMsg);
+          if (successMsg) showToast(successMsg);
+          if (typeof onSuccess === "function") onSuccess();
         },
         function () {
-          fallbackCopy(text, successMsg);
+          fallbackCopy(text, successMsg, onSuccess);
         }
       );
     } else {
-      fallbackCopy(text, successMsg);
+      fallbackCopy(text, successMsg, onSuccess);
     }
   }
 
-  function fallbackCopy(text, successMsg) {
+  function fallbackCopy(text, successMsg, onSuccess) {
     var ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
@@ -114,7 +143,8 @@
     ta.select();
     try {
       document.execCommand("copy");
-      showToast(successMsg);
+      if (successMsg) showToast(successMsg);
+      if (typeof onSuccess === "function") onSuccess();
     } catch (err) {
       showToast("Copy failed — please select and copy manually.");
     }
@@ -145,6 +175,77 @@
     } catch (err) {
       showToast(err && err.message ? err.message : "Could not generate Invoice PDF.");
     }
+  }
+
+  function handleCopyClientReviewLink(triggerBtn) {
+    if (!ReviewLink || typeof ReviewLink.buildShareableReviewUrl !== "function") {
+      showToast("Client review link builder unavailable.");
+      return;
+    }
+    try {
+      var dynamicBase =
+        global.location &&
+        global.location.origin &&
+        global.location.origin !== "null"
+          ? global.location.origin + (global.location.pathname || "/")
+          : global.location
+            ? global.location.href
+            : "";
+      var built = ReviewLink.buildShareableReviewUrl(
+        State.getState(),
+        dynamicBase,
+        { Est: Est, Cal: Cal, Pdf: Pdf, State: State }
+      );
+      copyToClipboard(
+        built.url,
+        "Client review link copied to clipboard!",
+        function () {
+          if (triggerBtn) {
+            if (triggerBtn._copyLinkTimer) {
+              clearTimeout(triggerBtn._copyLinkTimer);
+            }
+            var defaultHtml =
+              triggerBtn.getAttribute("data-default-html") || triggerBtn.innerHTML;
+            triggerBtn.setAttribute("data-default-html", defaultHtml);
+            triggerBtn.classList.add("btn-review-copied");
+            triggerBtn.innerHTML =
+              ICONS.check + "<span>Review Link Copied!</span>";
+            triggerBtn._copyLinkTimer = setTimeout(function () {
+              triggerBtn.classList.remove("btn-review-copied");
+              triggerBtn.innerHTML = defaultHtml;
+            }, 2000);
+          }
+        }
+      );
+    } catch (err) {
+      showToast(
+        err && err.message ? err.message : "Could not build client review link."
+      );
+    }
+  }
+
+  function renderWorkspaceClientApprovedBadgeHtml(state) {
+    if (!ReviewLink || typeof ReviewLink.getWorkspaceApproval !== "function") {
+      return "";
+    }
+    var rec = ReviewLink.getWorkspaceApproval(state, {
+      Est: Est,
+      Cal: Cal,
+      Pdf: Pdf,
+      State: State
+    });
+    if (!rec) return "";
+    var tsText = ReviewLink.formatApprovalTimestamp(rec.approvedAtIso);
+    var refPart = rec.refId ? " · " + rec.refId : "";
+    return (
+      '<span class="workspace-client-approved-badge" title="Approved by client' +
+      (tsText ? " on " + esc(tsText) : "") +
+      '">' +
+      ICONS.check +
+      "<span>Client Approved" +
+      esc(refPart) +
+      "</span></span>"
+    );
   }
 
   function getDetectedDeadline(state) {
@@ -737,8 +838,10 @@
     els.threadDiffHost.innerHTML =
       '<div class="thread-diff-stack">' +
       threadCardHtml +
+      '<div id="deadlineBannerHost" class="hidden"></div>' +
       diffCardHtml +
       "</div>";
+    renderDeadlineBanner(state);
 
     // Wire thread & follow-up controls
     var toggleBtn = document.getElementById("toggleFollowUpBtn");
@@ -890,6 +993,130 @@
             isFollowUpTranscribing = false;
             renderThreadAndDiffPanel(State.getState());
           });
+      });
+    }
+  }
+
+  var editingQuestionIdx = null;
+  var editingQuestionText = "";
+  var copiedQuestionIdx = null;
+  var copiedQuestionTimer = null;
+
+  function renderDeadlineBanner(state) {
+    var bannerHost = document.getElementById("deadlineBannerHost");
+    if (!bannerHost) return;
+    if (!state || !state.analyzed) {
+      bannerHost.classList.add("hidden");
+      bannerHost.innerHTML = "";
+      return;
+    }
+
+    var detectedDl = getDetectedDeadline(state);
+    if (!detectedDl || !detectedDl.iso) {
+      bannerHost.classList.add("hidden");
+      bannerHost.innerHTML = "";
+      return;
+    }
+
+    var daysRemaining = Cal.getDaysRemaining(detectedDl.iso);
+    var readableDate = Cal.formatReadableDate(detectedDl.iso);
+    var isUrgent = daysRemaining !== null && daysRemaining <= 7;
+
+    var badgeText = "DEADLINE CONFIRMED";
+    var daysLabel = "";
+    if (daysRemaining !== null) {
+      if (daysRemaining < 0) {
+        var absD = Math.abs(daysRemaining);
+        badgeText = "URGENT: OVERDUE BY " + absD + (absD === 1 ? " DAY" : " DAYS");
+        daysLabel = "(" + absD + (absD === 1 ? " day overdue)" : " days overdue)");
+      } else if (daysRemaining === 0) {
+        badgeText = "URGENT: DUE TODAY";
+        daysLabel = "(Due today)";
+      } else if (daysRemaining === 1) {
+        badgeText = "URGENT: DUE IN 1 DAY";
+        daysLabel = "(1 day left)";
+      } else if (daysRemaining <= 7) {
+        badgeText = "URGENT: DUE IN " + daysRemaining + " DAYS";
+        daysLabel = "(" + daysRemaining + " days left)";
+      } else {
+        badgeText = "DEADLINE CONFIRMED";
+        daysLabel = "(" + daysRemaining + " days left)";
+      }
+    }
+
+    var isPinned = (state.calendarEvents || []).some(function (ev) {
+      return ev.type === "deadline" && ev.date === detectedDl.iso;
+    });
+
+    var quoteHtml = detectedDl.phrase
+      ? '<span class="deadline-banner-quote">Client quote: <code>&ldquo;' +
+        esc(detectedDl.phrase) +
+        "&rdquo;</code></span>"
+      : "";
+
+    bannerHost.classList.remove("hidden");
+    bannerHost.innerHTML =
+      '<div class="deadline-summary-banner' +
+      (isUrgent ? " urgent" : "") +
+      '" role="region" aria-label="Deadline summary">' +
+      '<div class="deadline-banner-main">' +
+      '<span class="deadline-banner-badge">' +
+      (isUrgent ? ICONS.alertSm : ICONS.calendar) +
+      "<span>" +
+      esc(badgeText) +
+      "</span></span>" +
+      '<div class="deadline-banner-text-group">' +
+      '<span class="deadline-banner-date">Deadline: ' +
+      esc(readableDate) +
+      (daysLabel ? " " + esc(daysLabel) : "") +
+      "</span>" +
+      quoteHtml +
+      "</div>" +
+      "</div>" +
+      '<div class="deadline-banner-actions">' +
+      (isPinned
+        ? '<span class="btn-pin-cal pinned" aria-label="Pinned to Calendar">&#10003; Pinned to Calendar</span>' +
+          '<button type="button" class="btn-view-cal-link" data-banner-view-cal="' +
+          esc(detectedDl.iso) +
+          '">View in Calendar &rarr;</button>'
+        : '<button type="button" class="btn-pin-cal" data-banner-pin-deadline="' +
+          esc(detectedDl.iso) +
+          '">+ Pin to Calendar</button>') +
+      "</div>" +
+      "</div>";
+
+    var pinBtn = bannerHost.querySelector("[data-banner-pin-deadline]");
+    if (pinBtn) {
+      pinBtn.addEventListener("click", function () {
+        var cur = State.getState();
+        var dlInfo = getDetectedDeadline(cur);
+        var isoToPin = pinBtn.getAttribute("data-banner-pin-deadline") || (dlInfo && dlInfo.iso);
+        if (!isoToPin || !/^\d{4}-\d{2}-\d{2}$/.test(isoToPin)) return;
+        State.setState(function (prev) {
+          return Object.assign({}, prev, {
+            calendarEvents: Cal.upsertAutoDeadlineEvent(prev.calendarEvents, {
+              isoDate: isoToPin,
+              rawPhrase: dlInfo ? dlInfo.phrase : undefined
+            }),
+            calendarMonth: isoToPin.slice(0, 7)
+          });
+        });
+        selectedCalendarDate = isoToPin;
+        showToast("Pinned " + Cal.formatReadableDate(isoToPin) + " to Work Calendar.");
+        renderTopNav();
+        renderBriefView();
+      });
+    }
+
+    var viewBtn = bannerHost.querySelector("[data-banner-view-cal]");
+    if (viewBtn) {
+      viewBtn.addEventListener("click", function () {
+        var targetIso = viewBtn.getAttribute("data-banner-view-cal");
+        if (targetIso && /^\d{4}-\d{2}-\d{2}$/.test(targetIso)) {
+          selectedCalendarDate = targetIso;
+          State.setState({ calendarMonth: targetIso.slice(0, 7) });
+        }
+        switchTab("calendar");
       });
     }
   }
@@ -1062,16 +1289,55 @@
         ? '<li class="privacy-note" style="padding:8px 0;">All follow-up questions removed.</li>'
         : state.questions
             .map(function (q, idx) {
+              if (editingQuestionIdx === idx) {
+                return (
+                  '<li class="question-row editing">' +
+                  '<div class="question-edit-wrap">' +
+                  '<span class="question-num">' +
+                  (idx + 1) +
+                  ".</span>" +
+                  '<input type="text" class="question-edit-input" data-edit-q-input="' +
+                  idx +
+                  '" value="' +
+                  esc(editingQuestionText) +
+                  '" aria-label="Edit question ' +
+                  (idx + 1) +
+                  '" />' +
+                  "</div>" +
+                  '<div class="question-row-actions">' +
+                  '<button type="button" class="btn btn-primary btn-xs" data-save-q="' +
+                  idx +
+                  '">Save</button>' +
+                  '<button type="button" class="btn btn-xs" data-cancel-q="' +
+                  idx +
+                  '">Cancel</button>' +
+                  "</div>" +
+                  "</li>"
+                );
+              }
+              var isRowCopied = copiedQuestionIdx === idx;
               return (
                 '<li class="question-row">' +
-                '<div><span class="question-num">' +
+                '<div class="question-text-wrap"><span class="question-num">' +
                 (idx + 1) +
                 ".</span><span>" +
                 esc(q) +
                 "</span></div>" +
+                '<div class="question-row-actions">' +
+                '<button type="button" class="btn-row-action" data-edit-q="' +
+                idx +
+                '">Edit</button>' +
+                '<button type="button" class="btn-row-action' +
+                (isRowCopied ? " copied" : "") +
+                '" data-copy-q="' +
+                idx +
+                '">' +
+                (isRowCopied ? "Copied!" : "Copy") +
+                "</button>" +
                 '<button type="button" class="btn-text-danger" data-remove-q="' +
                 idx +
                 '">Remove</button>' +
+                "</div>" +
                 "</li>"
               );
             })
@@ -1104,11 +1370,14 @@
       missingCount +
       " missing</p>" +
       "</div>" +
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
+      renderWorkspaceClientApprovedBadgeHtml(state) +
       '<span class="readiness-pill ' +
       riskClass +
       '">' +
       esc(state.readinessLabel) +
       "</span>" +
+      "</div>" +
       "</div>" +
       '<div class="card-pad">' +
       '<div class="review-subcards">' +
@@ -1146,7 +1415,7 @@
       questionsHtml +
       "</ul>" +
       "</div>" +
-      // Bottom action buttons (Copy brief + Export SOW PDF + Copy questions)
+      // Bottom action buttons (Copy brief + Export SOW PDF + Copy Client Review Link + Copy questions)
       '<div class="right-card-actions">' +
       '<button type="button" id="copyBriefBtn" class="btn btn-primary">' +
       ICONS.copy +
@@ -1154,9 +1423,12 @@
       '<button type="button" id="exportSowBriefBtn" class="btn btn-primary">' +
       ICONS.download +
       "<span>Export SOW PDF</span></button>" +
+      '<button type="button" id="copyReviewBriefBtn" class="btn">' +
+      ICONS.link +
+      "<span>Copy Client Review Link</span></button>" +
       '<button type="button" id="copyQuestionsBtn" class="btn">' +
       ICONS.copy +
-      "<span>Copy questions</span></button>" +
+      "<span>Copy All Questions</span></button>" +
       "</div>" +
       "</div>" +
       "</article>";
@@ -1239,7 +1511,10 @@
             }
             return Object.assign({}, prev, { draftFields: nextDraft });
           });
-          if (key === "targetDeadline") renderTopNav();
+          if (key === "targetDeadline") {
+            renderTopNav();
+            renderDeadlineBanner(State.getState());
+          }
         });
         input.addEventListener("blur", function () {
           if (!input.value.trim()) {
@@ -1298,12 +1573,138 @@
         });
       });
 
-    // Remove question links
+    function saveEditedQuestion(idx, rawValue) {
+      var trimmedQ = String(rawValue || "").trim();
+      if (!trimmedQ) {
+        showToast("Question cannot be empty.");
+        var inp = els.briefResultsGrid.querySelector(
+          '[data-edit-q-input="' + idx + '"]'
+        );
+        if (inp) inp.focus();
+        return;
+      }
+      State.setState(function (prev) {
+        return Object.assign({}, prev, {
+          questions: prev.questions.map(function (item, i) {
+            return i === idx ? trimmedQ : item;
+          })
+        });
+      });
+      editingQuestionIdx = null;
+      editingQuestionText = "";
+      renderBriefView();
+      showToast("Question updated.");
+    }
+
+    // Per-question Edit, Copy, Save, Cancel, and Remove controls
+    els.briefResultsGrid
+      .querySelectorAll("[data-edit-q]")
+      .forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var idx = Number(btn.getAttribute("data-edit-q"));
+          var qs = State.getState().questions || [];
+          if (!Number.isFinite(idx) || !qs[idx]) return;
+          editingQuestionIdx = idx;
+          editingQuestionText = qs[idx];
+          renderBriefView();
+          var inp = els.briefResultsGrid.querySelector(
+            '[data-edit-q-input="' + idx + '"]'
+          );
+          if (inp) {
+            inp.focus();
+            var len = inp.value.length;
+            if (typeof inp.setSelectionRange === "function") {
+              inp.setSelectionRange(len, len);
+            }
+          }
+        });
+      });
+
+    els.briefResultsGrid
+      .querySelectorAll("[data-edit-q-input]")
+      .forEach(function (inp) {
+        var idx = Number(inp.getAttribute("data-edit-q-input"));
+        inp.addEventListener("input", function () {
+          editingQuestionText = inp.value;
+        });
+        inp.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            saveEditedQuestion(idx, inp.value);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            editingQuestionIdx = null;
+            editingQuestionText = "";
+            renderBriefView();
+          }
+        });
+      });
+
+    els.briefResultsGrid
+      .querySelectorAll("[data-save-q]")
+      .forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var idx = Number(btn.getAttribute("data-save-q"));
+          var inp = els.briefResultsGrid.querySelector(
+            '[data-edit-q-input="' + idx + '"]'
+          );
+          saveEditedQuestion(idx, inp ? inp.value : editingQuestionText);
+        });
+      });
+
+    els.briefResultsGrid
+      .querySelectorAll("[data-cancel-q]")
+      .forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          editingQuestionIdx = null;
+          editingQuestionText = "";
+          renderBriefView();
+        });
+      });
+
+    els.briefResultsGrid
+      .querySelectorAll("[data-copy-q]")
+      .forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var idx = Number(btn.getAttribute("data-copy-q"));
+          var qText = (State.getState().questions || [])[idx];
+          if (!qText) return;
+          copyToClipboard(qText, null, function () {
+            copiedQuestionIdx = idx;
+            clearTimeout(copiedQuestionTimer);
+            els.briefResultsGrid
+              .querySelectorAll("[data-copy-q]")
+              .forEach(function (otherBtn) {
+                var oIdx = Number(otherBtn.getAttribute("data-copy-q"));
+                var isTarget = oIdx === idx;
+                otherBtn.textContent = isTarget ? "Copied!" : "Copy";
+                otherBtn.classList.toggle("copied", isTarget);
+              });
+            copiedQuestionTimer = setTimeout(function () {
+              copiedQuestionIdx = null;
+              var curBtn = els.briefResultsGrid.querySelector(
+                '[data-copy-q="' + idx + '"]'
+              );
+              if (curBtn) {
+                curBtn.textContent = "Copy";
+                curBtn.classList.remove("copied");
+              }
+            }, 1500);
+          });
+        });
+      });
+
     els.briefResultsGrid
       .querySelectorAll("[data-remove-q]")
       .forEach(function (btn) {
         btn.addEventListener("click", function () {
           var idx = Number(btn.getAttribute("data-remove-q"));
+          if (editingQuestionIdx === idx) {
+            editingQuestionIdx = null;
+            editingQuestionText = "";
+          } else if (editingQuestionIdx !== null && editingQuestionIdx > idx) {
+            editingQuestionIdx -= 1;
+          }
           State.setState(function (prev) {
             return Object.assign({}, prev, {
               questions: prev.questions.filter(function (_, i) {
@@ -1345,6 +1746,12 @@
     var exportSowBriefBtn = document.getElementById("exportSowBriefBtn");
     if (exportSowBriefBtn) {
       exportSowBriefBtn.addEventListener("click", handleExportSowPdf);
+    }
+    var copyReviewBriefBtn = document.getElementById("copyReviewBriefBtn");
+    if (copyReviewBriefBtn) {
+      copyReviewBriefBtn.addEventListener("click", function () {
+        handleCopyClientReviewLink(copyReviewBriefBtn);
+      });
     }
   }
 
@@ -1763,6 +2170,10 @@
         ? "Quote: " + bd.plan.name
         : "Quote: No plan selected";
     }
+    var pkgApprovedHost = document.getElementById("pkgApprovedBadgeHost");
+    if (pkgApprovedHost) {
+      pkgApprovedHost.innerHTML = renderWorkspaceClientApprovedBadgeHtml(state);
+    }
 
     var bodyEl = document.getElementById("pkgQuoteBody");
     if (!bodyEl) return;
@@ -1780,7 +2191,10 @@
         '<button type="button" id="downloadInvoicePkgBtn" class="btn btn-full">' +
         ICONS.download +
         "<span>Download Invoice PDF</span></button>" +
-        "</div>";
+        "</div>" +
+        '<button type="button" id="copyReviewPkgBtn" class="btn btn-full" style="margin-top:8px;">' +
+        ICONS.link +
+        "<span>Copy Client Review Link</span></button>";
       var emptyExportBtn = document.getElementById("exportSowPkgBtn");
       if (emptyExportBtn) {
         emptyExportBtn.addEventListener("click", handleExportSowPdf);
@@ -1788,6 +2202,12 @@
       var emptyInvoiceBtn = document.getElementById("downloadInvoicePkgBtn");
       if (emptyInvoiceBtn) {
         emptyInvoiceBtn.addEventListener("click", handleDownloadInvoicePdf);
+      }
+      var emptyReviewBtn = document.getElementById("copyReviewPkgBtn");
+      if (emptyReviewBtn) {
+        emptyReviewBtn.addEventListener("click", function () {
+          handleCopyClientReviewLink(emptyReviewBtn);
+        });
       }
       return;
     }
@@ -1844,6 +2264,9 @@
       ICONS.download +
       "<span>Download Invoice PDF</span></button>" +
       "</div>" +
+      '<button type="button" id="copyReviewPkgBtn" class="btn btn-full">' +
+      ICONS.link +
+      "<span>Copy Client Review Link</span></button>" +
       "</div>";
 
     wirePackageInlineRemoveButtons();
@@ -1898,6 +2321,12 @@
     var invoicePkgBtn = document.getElementById("downloadInvoicePkgBtn");
     if (invoicePkgBtn) {
       invoicePkgBtn.addEventListener("click", handleDownloadInvoicePdf);
+    }
+    var copyReviewPkgBtn = document.getElementById("copyReviewPkgBtn");
+    if (copyReviewPkgBtn) {
+      copyReviewPkgBtn.addEventListener("click", function () {
+        handleCopyClientReviewLink(copyReviewPkgBtn);
+      });
     }
   }
 
@@ -2012,6 +2441,8 @@
       "</div>" +
       "</div>";
 
+    var curSym = Est.getActiveCurrency();
+
     // Full-width Client Budget Bar
     var budgetSubtext =
       detectedBudget !== null
@@ -2036,10 +2467,12 @@
       "</div>" +
       '<div class="budget-bar-controls">' +
       '<label class="num-box budget-input-box">' +
-      '<span style="margin-right:6px;">₹</span>' +
+      '<span style="margin-right:6px;">' +
+      esc(curSym) +
+      "</span>" +
       '<input id="clientBudgetBarInput" type="number" min="0" step="500" placeholder="Enter a budget" value="' +
       esc(estimate.clientTargetBudget) +
-      '" aria-label="Client target budget in rupees" />' +
+      '" aria-label="Client target budget" />' +
       "</label>" +
       '<button type="button" id="adjustPlanBtn" class="btn">Adjust plan to budget</button>' +
       "</div>" +
@@ -2141,7 +2574,7 @@
       '<div class="pkg-bottom-grid">' +
       // Left: Quote Summary
       '<section class="card" aria-label="Selected package quote">' +
-      '<div class="card-header"><h2 id="pkgQuoteTitle" class="card-title">Quote</h2></div>' +
+      '<div class="card-header"><h2 id="pkgQuoteTitle" class="card-title">Quote</h2><div id="pkgApprovedBadgeHost"></div></div>' +
       '<div id="pkgQuoteBody" class="card-pad"></div>' +
       "</section>" +
       // Right: Editable Price List
@@ -2156,31 +2589,41 @@
       '<div class="price-list-rows">' +
       '<div class="price-list-row">' +
       '<label for="pl-designBase" class="price-list-label">Design base price</label>' +
-      '<div class="num-box price-list-input"><span style="margin-right:4px;">₹</span><input id="pl-designBase" type="number" min="0" step="500" data-price-key="designBase" value="' +
+      '<div class="num-box price-list-input"><span style="margin-right:4px;">' +
+      esc(curSym) +
+      '</span><input id="pl-designBase" type="number" min="0" step="500" data-price-key="designBase" value="' +
       esc(pl.designBase) +
       '" /></div>' +
       "</div>" +
       '<div class="price-list-row">' +
       '<label for="pl-perPage" class="price-list-label">Per page</label>' +
-      '<div class="num-box price-list-input"><span style="margin-right:4px;">₹</span><input id="pl-perPage" type="number" min="0" step="250" data-price-key="perPage" value="' +
+      '<div class="num-box price-list-input"><span style="margin-right:4px;">' +
+      esc(curSym) +
+      '</span><input id="pl-perPage" type="number" min="0" step="250" data-price-key="perPage" value="' +
       esc(pl.perPage) +
       '" /></div>' +
       "</div>" +
       '<div class="price-list-row">' +
       '<label for="pl-backend" class="price-list-label">Backend</label>' +
-      '<div class="num-box price-list-input"><span style="margin-right:4px;">₹</span><input id="pl-backend" type="number" min="0" step="500" data-price-key="backend" value="' +
+      '<div class="num-box price-list-input"><span style="margin-right:4px;">' +
+      esc(curSym) +
+      '</span><input id="pl-backend" type="number" min="0" step="500" data-price-key="backend" value="' +
       esc(pl.backend) +
       '" /></div>' +
       "</div>" +
       '<div class="price-list-row">' +
       '<label for="pl-domainHosting" class="price-list-label">Domain and hosting</label>' +
-      '<div class="num-box price-list-input"><span style="margin-right:4px;">₹</span><input id="pl-domainHosting" type="number" min="0" step="500" data-price-key="domainHosting" value="' +
+      '<div class="num-box price-list-input"><span style="margin-right:4px;">' +
+      esc(curSym) +
+      '</span><input id="pl-domainHosting" type="number" min="0" step="500" data-price-key="domainHosting" value="' +
       esc(pl.domainHosting) +
       '" /></div>' +
       "</div>" +
       '<div class="price-list-row">' +
       '<label for="pl-maintenancePerMonth" class="price-list-label">Maintenance per month</label>' +
-      '<div class="num-box price-list-input"><span style="margin-right:4px;">₹</span><input id="pl-maintenancePerMonth" type="number" min="0" step="100" data-price-key="maintenancePerMonth" value="' +
+      '<div class="num-box price-list-input"><span style="margin-right:4px;">' +
+      esc(curSym) +
+      '</span><input id="pl-maintenancePerMonth" type="number" min="0" step="100" data-price-key="maintenancePerMonth" value="' +
       esc(pl.maintenancePerMonth) +
       '" /></div>' +
       "</div>" +
@@ -2344,7 +2787,9 @@
               '<span style="margin-left:3px;">h</span>' +
               "</div>" +
               '<div class="num-box">' +
-              '<span style="margin-right:3px;">₹</span>' +
+              '<span style="margin-right:3px;">' +
+              esc(curSym) +
+              "</span>" +
               '<input type="number" min="0" step="500" placeholder="0" data-est-amount="' +
               esc(item.id) +
               '" value="' +
@@ -2415,10 +2860,12 @@
       "</div>" +
       "</div>" +
       '<label class="hourly-rate-wrap">' +
-      "<span>₹</span>" +
+      "<span>" +
+      esc(curSym) +
+      "</span>" +
       '<input id="hourlyRateInput" type="number" min="100" step="100" class="hourly-rate-input" value="' +
       esc(hourlyRate) +
-      '" aria-label="Hourly rate in rupees" />' +
+      '" aria-label="Hourly rate" />' +
       "<span>/ hr</span>" +
       "</label>" +
       "</div>" +
@@ -2468,7 +2915,9 @@
       // Right 1fr Column: Summary + Bargain mode
       '<aside class="stack-col sticky-card">' +
       '<section class="card" aria-label="Quote summary">' +
-      '<div class="card-header"><h2 class="card-title">Summary</h2></div>' +
+      '<div class="card-header"><h2 class="card-title">Summary</h2>' +
+      renderWorkspaceClientApprovedBadgeHtml(state) +
+      "</div>" +
       '<div class="card-pad-sm">' +
       '<div id="costSummaryRows"></div>' +
       '<p class="privacy-note" style="margin-top:10px;margin-bottom:14px;">Valid only once TBC items are confirmed.</p>' +
@@ -2484,6 +2933,9 @@
       ICONS.download +
       "<span>Download Invoice PDF</span></button>" +
       "</div>" +
+      '<button type="button" id="copyReviewHourlyBtn" class="btn btn-full">' +
+      ICONS.link +
+      "<span>Copy Client Review Link</span></button>" +
       "</div>" +
       "</div>" +
       "</section>" +
@@ -2535,7 +2987,9 @@
         : "") +
       "</div>" +
       '<div class="num-box" style="padding:7px 10px;">' +
-      '<span style="margin-right:6px;">₹</span>' +
+      '<span style="margin-right:6px;">' +
+      esc(curSym) +
+      "</span>" +
       '<input id="targetBudgetInput" type="number" min="0" step="500" style="text-align:left;" placeholder="e.g. 12000" value="' +
       esc(estimate.clientTargetBudget) +
       '" />' +
@@ -3657,6 +4111,13 @@
     if (invoiceHourlyBtn) {
       invoiceHourlyBtn.addEventListener("click", handleDownloadInvoicePdf);
     }
+
+    var copyReviewHourlyBtn = document.getElementById("copyReviewHourlyBtn");
+    if (copyReviewHourlyBtn) {
+      copyReviewHourlyBtn.addEventListener("click", function () {
+        handleCopyClientReviewLink(copyReviewHourlyBtn);
+      });
+    }
   }
 
   // ---------- TAB 3: FREELANCER WORK CALENDAR ----------
@@ -4673,6 +5134,10 @@
         followUpDraftText = "";
         followUpVoiceErrorMsg = "";
         followUpVoiceBadgeText = "";
+        editingQuestionIdx = null;
+        editingQuestionText = "";
+        copiedQuestionIdx = null;
+        clearTimeout(copiedQuestionTimer);
 
         State.setState(function (prev) {
           var sameRequest = prev.rawText.trim() === trimmed && prev.analyzed;
@@ -4740,6 +5205,10 @@
         followUpDraftText = "";
         isFollowUpOpen = false;
         followUpVoiceErrorMsg = "";
+        editingQuestionIdx = null;
+        editingQuestionText = "";
+        copiedQuestionIdx = null;
+        clearTimeout(copiedQuestionTimer);
 
         State.setState(function (prev) {
           return applyStitchedState(
@@ -4782,6 +5251,10 @@
     var baselineSnap =
       cur.baselineSnapshot || (filtered[0] && filtered[0].snapshot);
     var stitched = Diff.stitchThread(baselineSnap, filtered, Est, Cal);
+    editingQuestionIdx = null;
+    editingQuestionText = "";
+    copiedQuestionIdx = null;
+    clearTimeout(copiedQuestionTimer);
 
     State.setState(function (prev) {
       return applyStitchedState(
@@ -4810,6 +5283,10 @@
     followUpDraftText = "";
     followUpVoiceErrorMsg = "";
     followUpVoiceBadgeText = "";
+    editingQuestionIdx = null;
+    editingQuestionText = "";
+    copiedQuestionIdx = null;
+    clearTimeout(copiedQuestionTimer);
 
     State.setState(function (prev) {
       return applyStitchedState(
@@ -4885,6 +5362,188 @@
     });
   });
 
+  // ---------- STUDIO & RATE SETTINGS MODAL ----------
+
+  function syncProfileFormCurrencyLabels() {
+    var sym = els.profCurrency && els.profCurrency.value === "$" ? "$" : "₹";
+    if (els.profPerPageCur) els.profPerPageCur.textContent = sym;
+    if (els.profMaintCur) els.profMaintCur.textContent = sym;
+  }
+
+  function populateStudioSettingsForm(profile) {
+    var prof = profile || State.getProfile();
+    if (els.profStudioName) els.profStudioName.value = prof.studioName || "";
+    if (els.profContactEmail) els.profContactEmail.value = prof.contactEmail || "";
+    if (els.profContactPhone) els.profContactPhone.value = prof.contactPhone || "";
+    if (els.profPaymentDetails) els.profPaymentDetails.value = prof.paymentDetails || "";
+    if (els.profCurrency) els.profCurrency.value = prof.currency === "$" ? "$" : "₹";
+    if (els.profPerPageRate) els.profPerPageRate.value = String(prof.perPageRate);
+    if (els.profMaintenanceRate) els.profMaintenanceRate.value = String(prof.maintenanceRate);
+    syncProfileFormCurrencyLabels();
+  }
+
+  function openStudioSettingsModal() {
+    if (!els.studioSettingsModal) return;
+    populateStudioSettingsForm(State.getProfile());
+    els.studioSettingsModal.classList.remove("hidden");
+    if (els.profStudioName) {
+      els.profStudioName.focus();
+      els.profStudioName.select();
+    }
+  }
+
+  function closeStudioSettingsModal() {
+    if (!els.studioSettingsModal) return;
+    els.studioSettingsModal.classList.add("hidden");
+  }
+
+  function applyProfileToActiveEstimate(profile) {
+    var prof = profile || State.getProfile();
+    State.setState(function (prev) {
+      var prevEst = prev.estimate || State.createEmptyEstimate();
+      var nextPl = Object.assign({}, Est.normalizePriceList(prevEst.priceList), {
+        perPage: prof.perPageRate,
+        maintenancePerMonth: prof.maintenanceRate
+      });
+      var nextLineItems = Est.syncMaintenanceLineItem(
+        prevEst.lineItems,
+        nextPl,
+        prevEst.hourlyRate
+      );
+
+      var nextSelectedPackage = prevEst.selectedPackage;
+      var nextSelectedTier = prevEst.selectedTier;
+      var nextDiscountPercent = prevEst.discountPercent;
+      var nextBargainMode = prevEst.bargainMode;
+
+      var rawTarget = String(prevEst.clientTargetBudget || "").replace(/[^\d.]/g, "");
+      var targetNum = rawTarget ? Math.round(parseFloat(rawTarget)) : 0;
+
+      if (
+        prevEst.priceAdjustmentMode === "auto" &&
+        !(prevEst.manualOverrides && prevEst.manualOverrides.discount) &&
+        Number.isFinite(targetNum) &&
+        targetNum > 0
+      ) {
+        if (prevEst.costMode === "hourly") {
+          var hrBase = Est.calculateEstimateTotals(
+            Object.assign({}, prevEst, {
+              lineItems: nextLineItems,
+              discountPercent: 0
+            }),
+            0
+          );
+          nextDiscountPercent = Est.calculateDiscountPercentForBudget(
+            hrBase.baseSubtotal,
+            targetNum
+          );
+          if (nextDiscountPercent > 0) nextBargainMode = true;
+          budgetAdjustFeedback = {
+            warn: false,
+            text:
+              nextDiscountPercent > 0
+                ? "Applied " +
+                  nextDiscountPercent +
+                  "% discount on " +
+                  Est.formatINR(hrBase.baseSubtotal) +
+                  " subtotal to match client's " +
+                  Est.formatINR(targetNum) +
+                  " budget."
+                : "Current hourly subtotal (" +
+                  Est.formatINR(hrBase.baseSubtotal) +
+                  ") fits within " +
+                  Est.formatINR(targetNum) +
+                  " (0% discount)."
+          };
+        } else {
+          var pkgFit = computePackagesBudgetFit(
+            nextPl,
+            targetNum,
+            prevEst.manualOverrides && prevEst.manualOverrides.packageOrTier
+              ? prevEst.selectedPackage
+              : null
+          );
+          nextSelectedPackage = pkgFit.chosen;
+          nextDiscountPercent = pkgFit.discountPercent;
+          budgetAdjustFeedback = pkgFit.feedback;
+        }
+      }
+
+      return Object.assign({}, prev, {
+        estimate: Object.assign({}, prevEst, {
+          selectedPackage: nextSelectedPackage,
+          selectedTier: nextSelectedTier,
+          priceList: nextPl,
+          lineItems: nextLineItems,
+          discountPercent: nextDiscountPercent,
+          bargainMode: nextBargainMode
+        })
+      });
+    });
+
+    renderAll();
+  }
+
+  if (els.studioSettingsBtn) {
+    els.studioSettingsBtn.addEventListener("click", openStudioSettingsModal);
+  }
+  if (els.closeStudioSettingsBtn) {
+    els.closeStudioSettingsBtn.addEventListener("click", closeStudioSettingsModal);
+  }
+  if (els.cancelStudioSettingsBtn) {
+    els.cancelStudioSettingsBtn.addEventListener("click", closeStudioSettingsModal);
+  }
+  if (els.studioSettingsModal) {
+    els.studioSettingsModal.addEventListener("click", function (e) {
+      if (e.target === els.studioSettingsModal) {
+        closeStudioSettingsModal();
+      }
+    });
+  }
+  document.addEventListener("keydown", function (e) {
+    if (
+      e.key === "Escape" &&
+      els.studioSettingsModal &&
+      !els.studioSettingsModal.classList.contains("hidden")
+    ) {
+      closeStudioSettingsModal();
+    }
+  });
+  if (els.profCurrency) {
+    els.profCurrency.addEventListener("change", syncProfileFormCurrencyLabels);
+  }
+  if (els.studioSettingsForm) {
+    els.studioSettingsForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var emailVal = els.profContactEmail ? els.profContactEmail.value.trim() : "";
+      var phoneVal = els.profContactPhone ? els.profContactPhone.value.trim() : "";
+      var combinedContact = [emailVal, phoneVal].filter(Boolean).join(" | ");
+      var saved = State.saveProfile({
+        studioName: els.profStudioName ? els.profStudioName.value : "",
+        contactEmail: emailVal,
+        contactPhone: phoneVal,
+        contactInfo: combinedContact,
+        paymentDetails: els.profPaymentDetails ? els.profPaymentDetails.value : "",
+        currency: els.profCurrency ? els.profCurrency.value : "₹",
+        perPageRate: els.profPerPageRate ? els.profPerPageRate.value : 1500,
+        maintenanceRate: els.profMaintenanceRate
+          ? els.profMaintenanceRate.value
+          : 1500
+      });
+      applyProfileToActiveEstimate(saved);
+      closeStudioSettingsModal();
+      showToast("Saved Studio & Rate Settings.");
+    });
+  }
+  if (els.resetStudioSettingsBtn) {
+    els.resetStudioSettingsBtn.addEventListener("click", function () {
+      var restored = State.resetProfile();
+      populateStudioSettingsForm(restored);
+      applyProfileToActiveEstimate(restored);
+      showToast("Reset Studio & Rate Settings to defaults.");
+    });
+  }
+
   els.newBriefBtn.addEventListener("click", function () {
     if (voiceRecorder && voiceRecorder.isRecording()) {
       voiceRecorder.cancel();
@@ -4896,6 +5555,10 @@
     followUpDraftText = "";
     followUpVoiceErrorMsg = "";
     followUpVoiceBadgeText = "";
+    editingQuestionIdx = null;
+    editingQuestionText = "";
+    copiedQuestionIdx = null;
+    clearTimeout(copiedQuestionTimer);
     resetVoiceButtons();
     clearVoiceError();
     hideVoiceStatusBadge();
@@ -5329,10 +5992,434 @@
     global.requestAnimationFrame(frame);
   }
 
-  // Initial render
-  renderAll();
-  global.requestAnimationFrame(function () {
-    updateTopTabIndicator(true);
-  });
+  // ---------- READ-ONLY CLIENT APPROVAL ROUTE (#review=...) ----------
+
+  function clearReviewHashFromUrl() {
+    try {
+      if (global.history && typeof global.history.replaceState === "function") {
+        global.history.replaceState(
+          null,
+          "",
+          global.location.pathname + global.location.search
+        );
+      } else {
+        global.location.hash = "";
+      }
+    } catch (err) {
+      global.location.hash = "";
+    }
+  }
+
+  function exitClientReviewMode() {
+    clearReviewHashFromUrl();
+    syncReviewRoute();
+  }
+
+  function renderClientReviewMode(parsed) {
+    if (!els.clientReviewView) return;
+    var data = parsed.payload;
+    var token = parsed.token;
+    var cur = data.currency === "$" ? "$" : "₹";
+    var est = data.estimate || {};
+    var savedApproval =
+      ReviewLink && typeof ReviewLink.getSavedApproval === "function"
+        ? ReviewLink.getSavedApproval(token)
+        : null;
+
+    var dl = data.deadline || {};
+    var dlClass = dl.urgent
+      ? "urgent"
+      : dl.iso
+        ? ""
+        : "tbc";
+    var dlLabel = dl.iso || (dl.text && !/to be confirmed/i.test(dl.text))
+      ? "Deadline: " + dl.text + (dl.urgent && dl.badge ? " (" + dl.badge.replace(/^URGENT:\s*/i, "") + ")" : "")
+      : "Deadline: To be confirmed";
+
+    var scopeHtml =
+      data.auditedScope.length === 0
+        ? '<p class="privacy-note">No audited scope items recorded.</p>'
+        : '<div class="review-scope-list">' +
+          data.auditedScope
+            .map(function (item) {
+              var stLabel =
+                item.status === "confirmed"
+                  ? "Confirmed"
+                  : item.status === "unclear"
+                    ? "Unclear"
+                    : "Missing";
+              return (
+                '<div class="review-scope-item status-' +
+                esc(item.status) +
+                '">' +
+                '<div class="review-scope-head">' +
+                '<span class="review-scope-label">' +
+                esc(item.label) +
+                "</span>" +
+                '<span class="review-status-pill ' +
+                esc(item.status) +
+                '">' +
+                esc(stLabel) +
+                "</span>" +
+                "</div>" +
+                '<div class="review-scope-value">' +
+                esc(item.value) +
+                "</div>" +
+                (item.quote
+                  ? '<div class="review-scope-quote">Client quote: <code>&ldquo;' +
+                    esc(item.quote) +
+                    "&rdquo;</code></div>"
+                  : "") +
+                "</div>"
+              );
+            })
+            .join("") +
+          "</div>";
+
+    var questionsHtml =
+      data.questions.length === 0
+        ? '<p class="privacy-note" style="margin:0;">All clarification questions have been resolved.</p>'
+        : '<ol class="review-questions-list">' +
+          data.questions
+            .map(function (q) {
+              return "<li>" + esc(q) + "</li>";
+            })
+            .join("") +
+          "</ol>";
+
+    var estItemsHtml =
+      est.items && est.items.length > 0
+        ? est.items
+            .map(function (it) {
+              return (
+                '<div class="quote-item-row">' +
+                '<div style="min-width:0;">' +
+                '<div class="quote-item-title">' +
+                esc(it.title) +
+                "</div>" +
+                (it.subtitle
+                  ? '<div class="quote-item-sub">' + esc(it.subtitle) + "</div>"
+                  : "") +
+                "</div>" +
+                '<div class="quote-item-amt">' +
+                esc(it.amount > 0 ? Est.formatCurrency(it.amount, cur) : "Included / TBC") +
+                "</div>" +
+                "</div>"
+              );
+            })
+            .join("")
+        : '<p class="privacy-note" style="margin:0 0 12px;">No itemized line items selected yet.</p>';
+
+    var totalVal = Number(est.total) || 0;
+    var pStart = Math.round(totalVal * 0.4);
+    var pApproval = Math.round(totalVal * 0.3);
+    var pDelivery = Math.max(0, totalVal - pStart - pApproval);
+
+    function buildLockedApprovalHtml(approvalRec) {
+      var receiptText = ReviewLink.buildApprovalReceipt(
+        data,
+        approvalRec,
+        Est.formatCurrency
+      );
+      var waUrl = ReviewLink.buildWhatsAppNotifyUrl(
+        data.contactPhone,
+        receiptText
+      );
+      var mailUrl = ReviewLink.buildEmailNotifyUrl(
+        data.contactEmail,
+        data.projectTitle,
+        receiptText
+      );
+      var mailtoUrl = ReviewLink.buildMailtoNotifyUrl(
+        data.contactEmail,
+        data.projectTitle,
+        receiptText
+      );
+      var tsFormatted = ReviewLink.formatApprovalTimestamp(
+        approvalRec.approvedAtIso
+      );
+
+      return (
+        '<section class="card review-approval-bar locked" id="clientApprovalBar" aria-label="Client scope approved">' +
+        '<div class="review-approval-copy">' +
+        "<h3>Scope &amp; Quote Approved</h3>" +
+        '<p>Locked for kickoff &middot; Reference <strong>' +
+        esc(approvalRec.refId || "APR-0000") +
+        "</strong> &middot; " +
+        esc(tsFormatted) +
+        "</p>" +
+        "</div>" +
+        '<div class="review-approved-badge" id="clientApprovedBadge">' +
+        ICONS.check +
+        "<span>Scope &amp; Quote Approved</span>" +
+        '<span class="review-approved-ref">' +
+        esc(approvalRec.refId || "") +
+        "</span>" +
+        "</div>" +
+        "</section>" +
+        '<section class="card review-notify-card" id="notifyFreelancerCard" aria-label="Notify freelancer now">' +
+        '<div class="card-header">' +
+        "<div>" +
+        '<h2 class="card-title">Notify Freelancer Now</h2>' +
+        '<p class="card-subtitle">Send your signed-off approval receipt to ' +
+        esc(data.studioName) +
+        " via WhatsApp, Email, or clipboard.</p>" +
+        "</div>" +
+        '<span class="review-ref-chip">' +
+        esc(approvalRec.refId || "") +
+        "</span>" +
+        "</div>" +
+        '<div class="card-pad">' +
+        '<pre class="review-receipt-preview" id="approvalReceiptText">' +
+        esc(receiptText) +
+        "</pre>" +
+        '<div class="review-notify-actions">' +
+        '<a id="notifyWhatsappBtn" href="' +
+        esc(waUrl) +
+        '" target="_blank" rel="noopener noreferrer" class="btn btn-primary">' +
+        ICONS.whatsapp +
+        "<span>Notify via WhatsApp</span></a>" +
+        '<a id="notifyEmailBtn" href="' +
+        esc(mailUrl) +
+        '" target="_blank" rel="noopener noreferrer" class="btn">' +
+        ICONS.mail +
+        "<span>Notify via Gmail</span></a>" +
+        '<button type="button" id="copyApprovalReceiptBtn" class="btn">' +
+        ICONS.copy +
+        "<span>Copy Approval Receipt</span></button>" +
+        "</div>" +
+        '<div class="review-notify-fallback-row">' +
+        '<a id="notifyDefaultMailLink" href="' +
+        esc(mailtoUrl) +
+        '" class="review-mailto-fallback">Or open default Mail app</a>' +
+        "</div>" +
+        "</div>" +
+        "</section>"
+      );
+    }
+
+    var approvalSectionHtml = savedApproval
+      ? buildLockedApprovalHtml(savedApproval)
+      : '<section class="card review-approval-bar" id="clientApprovalBar" aria-label="Client scope approval">' +
+        '<div class="review-approval-copy">' +
+        "<h3>Ready to confirm this scope &amp; quote?</h3>" +
+        "<p>Approving locks the itemized deliverables and pricing above for kickoff.</p>" +
+        "</div>" +
+        '<div id="clientApprovalActionHost">' +
+        '<button type="button" id="approveClientScopeBtn" class="btn btn-primary">' +
+        ICONS.check +
+        "<span>Approve Scope &amp; Quote</span></button>" +
+        "</div>" +
+        "</section>";
+
+    els.clientReviewView.innerHTML =
+      '<div class="review-readonly-topbar">' +
+      '<span class="review-readonly-pill">Client Scope &amp; Quote Review &middot; Read-Only</span>' +
+      '<button type="button" id="exitReviewModeBtn" class="review-exit-link">Open Full BriefReady Editor</button>' +
+      "</div>" +
+      '<section class="card review-hero-card" aria-label="Project proposal header">' +
+      '<div class="review-hero-top">' +
+      "<div>" +
+      '<div class="review-studio-eyebrow">Prepared By</div>' +
+      '<div class="review-studio-name">' +
+      esc(data.studioName) +
+      "</div>" +
+      (data.studioContact
+        ? '<div class="review-studio-contact">' + esc(data.studioContact) + "</div>"
+        : "") +
+      "</div>" +
+      '<span class="review-dl-badge ' +
+      esc(dlClass) +
+      '">' +
+      (dl.urgent ? ICONS.alertSm : ICONS.calendar) +
+      "<span>" +
+      esc(dlLabel) +
+      "</span>" +
+      "</span>" +
+      "</div>" +
+      '<h1 class="review-project-title">' +
+      esc(data.projectTitle) +
+      "</h1>" +
+      "</section>" +
+      '<div class="review-readonly-grid">' +
+      '<div class="review-readonly-stack">' +
+      '<section class="card" aria-label="Audited scope and client quote proofs">' +
+      '<div class="card-header">' +
+      "<div>" +
+      '<h2 class="card-title">Audited Scope &amp; Quote Proofs</h2>' +
+      '<p class="card-subtitle">Grounded directly in your project messages.</p>' +
+      "</div>" +
+      "</div>" +
+      '<div class="card-pad">' +
+      scopeHtml +
+      "</div>" +
+      "</section>" +
+      '<section class="card" aria-label="Open clarification questions">' +
+      '<div class="card-header">' +
+      '<h2 class="card-title">Open Clarification Questions</h2>' +
+      '<span class="card-subtitle" style="margin:0;">' +
+      esc(data.questions.length) +
+      (data.questions.length === 1 ? " question" : " questions") +
+      "</span>" +
+      "</div>" +
+      '<div class="card-pad">' +
+      questionsHtml +
+      "</div>" +
+      "</section>" +
+      "</div>" +
+      '<aside class="card sticky-card" aria-label="Cost estimate summary">' +
+      '<div class="card-header">' +
+      "<div>" +
+      '<h2 class="card-title">Cost Estimate</h2>' +
+      '<p class="card-subtitle">' +
+      esc(est.planName || "Project Estimate") +
+      "</p>" +
+      "</div>" +
+      "</div>" +
+      '<div class="card-pad">' +
+      '<div class="quote-items">' +
+      estItemsHtml +
+      '<div class="quote-item-row">' +
+      '<div style="min-width:0;"><div class="quote-item-title">Subtotal</div></div>' +
+      '<div class="quote-item-amt">' +
+      esc(Est.formatCurrency(est.subtotal || 0, cur)) +
+      "</div>" +
+      "</div>" +
+      (est.discountPercent > 0
+        ? '<div class="quote-item-row">' +
+          '<div style="min-width:0;"><div class="quote-item-title">Discount (' +
+          esc(est.discountPercent) +
+          "%)</div></div>" +
+          '<div class="quote-item-amt" style="color:var(--confirmed-ink);">-' +
+          esc(Est.formatCurrency(est.discountAmount || 0, cur)) +
+          "</div>" +
+          "</div>"
+        : "") +
+      "</div>" +
+      '<div class="summary-total-row">' +
+      '<span class="summary-total-label">Final Total</span>' +
+      '<span class="summary-total-val">' +
+      esc(Est.formatCurrency(totalVal, cur)) +
+      "</span>" +
+      "</div>" +
+      '<div class="payments-box">' +
+      '<h4 class="payments-title">Suggested milestone payments</h4>' +
+      '<div class="payments-row"><span>40% to start</span><strong>' +
+      esc(Est.formatCurrency(pStart, cur)) +
+      "</strong></div>" +
+      '<div class="payments-row"><span>30% at design approval</span><strong>' +
+      esc(Est.formatCurrency(pApproval, cur)) +
+      "</strong></div>" +
+      '<div class="payments-row"><span>30% on delivery</span><strong>' +
+      esc(Est.formatCurrency(pDelivery, cur)) +
+      "</strong></div>" +
+      (data.studioPayment
+        ? '<p class="privacy-note" style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border-strong);"><strong>Payment Details:</strong> ' +
+          esc(data.studioPayment) +
+          "</p>"
+        : "") +
+      "</div>" +
+      "</div>" +
+      "</aside>" +
+      "</div>" +
+      '<div id="clientApprovalSectionHost">' +
+      approvalSectionHtml +
+      "</div>";
+
+    var exitBtn = document.getElementById("exitReviewModeBtn");
+    if (exitBtn) {
+      exitBtn.addEventListener("click", exitClientReviewMode);
+    }
+
+    function wireApprovalReceiptCopy(rec) {
+      var copyRecBtn = document.getElementById("copyApprovalReceiptBtn");
+      if (!copyRecBtn) return;
+      var receiptText = ReviewLink.buildApprovalReceipt(
+        data,
+        rec,
+        Est.formatCurrency
+      );
+      copyRecBtn.addEventListener("click", function () {
+        copyToClipboard(
+          receiptText,
+          "Approval receipt copied to clipboard!",
+          function () {
+            if (copyRecBtn._copiedTimer) {
+              clearTimeout(copyRecBtn._copiedTimer);
+            }
+            var origHtml =
+              copyRecBtn.getAttribute("data-orig-html") || copyRecBtn.innerHTML;
+            copyRecBtn.setAttribute("data-orig-html", origHtml);
+            copyRecBtn.classList.add("btn-review-copied");
+            copyRecBtn.innerHTML = ICONS.check + "<span>Copied!</span>";
+            copyRecBtn._copiedTimer = setTimeout(function () {
+              copyRecBtn.classList.remove("btn-review-copied");
+              copyRecBtn.innerHTML = origHtml;
+            }, 2000);
+          }
+        );
+      });
+    }
+
+    if (savedApproval) {
+      wireApprovalReceiptCopy(savedApproval);
+    }
+
+    var approveBtn = document.getElementById("approveClientScopeBtn");
+    if (approveBtn) {
+      approveBtn.addEventListener("click", function () {
+        var rec = ReviewLink.saveApproval(token, data);
+        var host = document.getElementById("clientApprovalSectionHost");
+        if (host) {
+          host.innerHTML = buildLockedApprovalHtml(rec);
+          wireApprovalReceiptCopy(rec);
+          var notifyCard = document.getElementById("notifyFreelancerCard");
+          if (notifyCard && typeof notifyCard.scrollIntoView === "function") {
+            notifyCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
+        showToast("Scope & Quote approved! Send your receipt below.");
+      });
+    }
+  }
+
+  function syncReviewRoute() {
+    var parsed =
+      ReviewLink && typeof ReviewLink.parseReviewHash === "function"
+        ? ReviewLink.parseReviewHash(global.location ? global.location.hash : "")
+        : { active: false, valid: false };
+
+    if (parsed.active && parsed.valid) {
+      if (els.topNav) els.topNav.classList.add("hidden");
+      if (els.pageShell) els.pageShell.classList.add("hidden");
+      if (els.studioSettingsModal) els.studioSettingsModal.classList.add("hidden");
+      if (els.clientReviewView) els.clientReviewView.classList.remove("hidden");
+      renderClientReviewMode(parsed);
+      global.scrollTo({ top: 0, behavior: "auto" });
+      return true;
+    }
+
+    if (parsed.active && !parsed.valid) {
+      clearReviewHashFromUrl();
+      showToast("Invalid review link — opened BriefReady editor.");
+    }
+
+    if (els.topNav) els.topNav.classList.remove("hidden");
+    if (els.pageShell) els.pageShell.classList.remove("hidden");
+    if (els.clientReviewView) {
+      els.clientReviewView.classList.add("hidden");
+      els.clientReviewView.innerHTML = "";
+    }
+    renderAll();
+    global.requestAnimationFrame(function () {
+      updateTopTabIndicator(true);
+    });
+    return false;
+  }
+
+  global.addEventListener("hashchange", syncReviewRoute);
+
+  // Initial render (enters read-only #review=... mode if hash is present & valid)
+  syncReviewRoute();
   initParticleField();
 })(window);

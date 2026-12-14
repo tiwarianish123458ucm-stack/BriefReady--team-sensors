@@ -50,10 +50,10 @@
 
   var DEFAULT_PRICE_LIST = {
     designBase: 6000,
-    perPage: 1000,
+    perPage: 1500,
     backend: 10000,
     domainHosting: 3000,
-    maintenancePerMonth: 500,
+    maintenancePerMonth: 1500,
     pages: 3,
     pagesInferred: true,
     maintenanceMonths: 12,
@@ -98,18 +98,55 @@
     }
   ];
 
+  function getProfileDefaults() {
+    if (
+      global.BriefState &&
+      typeof global.BriefState.getProfile === "function"
+    ) {
+      var prof = global.BriefState.getProfile();
+      if (prof) {
+        return {
+          perPage:
+            typeof prof.perPageRate === "number" && prof.perPageRate >= 0
+              ? prof.perPageRate
+              : DEFAULT_PRICE_LIST.perPage,
+          maintenancePerMonth:
+            typeof prof.maintenanceRate === "number" &&
+            prof.maintenanceRate >= 0
+              ? prof.maintenanceRate
+              : DEFAULT_PRICE_LIST.maintenancePerMonth
+        };
+      }
+    }
+    return {
+      perPage: DEFAULT_PRICE_LIST.perPage,
+      maintenancePerMonth: DEFAULT_PRICE_LIST.maintenancePerMonth
+    };
+  }
+
   function normalizePriceList(raw) {
-    var src = Object.assign({}, DEFAULT_PRICE_LIST, raw || {});
+    var profDefs = getProfileDefaults();
+    var src = Object.assign(
+      {},
+      DEFAULT_PRICE_LIST,
+      {
+        perPage: profDefs.perPage,
+        maintenancePerMonth: profDefs.maintenancePerMonth
+      },
+      raw || {}
+    );
     function num(v, fallback) {
       var n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : fallback;
     }
     return {
       designBase: Math.round(num(src.designBase, 6000)),
-      perPage: Math.round(num(src.perPage, 1000)),
+      perPage: Math.round(num(src.perPage, profDefs.perPage)),
       backend: Math.round(num(src.backend, 10000)),
       domainHosting: Math.round(num(src.domainHosting, 3000)),
-      maintenancePerMonth: Math.round(num(src.maintenancePerMonth, 500)),
+      maintenancePerMonth: Math.round(
+        num(src.maintenancePerMonth, profDefs.maintenancePerMonth)
+      ),
       pages: Math.max(1, Math.min(50, Math.round(num(src.pages, 3)))),
       pagesInferred: Boolean(src.pagesInferred),
       maintenanceMonths: Math.max(
@@ -517,8 +554,13 @@
     var estimate = state.estimate || {};
     var draftFields = state.draftFields || {};
     var bd = getPackageBreakdown(estimate.selectedPackage, estimate.priceList, estimate);
+    var prof =
+      global.BriefState && typeof global.BriefState.getProfile === "function"
+        ? global.BriefState.getProfile()
+        : null;
+    var studioTitle = (prof && prof.studioName) || "BriefReady";
     var lines = [
-      "# Project Quote — BriefReady",
+      "# Project Quote — " + studioTitle,
       "Project: " + (draftFields.projectType || "To be confirmed"),
       "Selected Plan: " + (bd.plan ? bd.plan.name + " (" + bd.plan.subtitle + ")" : "None selected"),
       "Target Deadline: " + (draftFields.targetDeadline || "To be confirmed"),
@@ -557,6 +599,10 @@
       }
     }
 
+    if (prof && prof.paymentDetails) {
+      lines.push("", "Payment Details: " + prof.paymentDetails);
+    }
+
     lines.push(
       "",
       "---",
@@ -565,9 +611,31 @@
     return lines.join("\n");
   }
 
-  function formatINR(amount) {
+  function getActiveCurrency() {
+    if (
+      global.BriefState &&
+      typeof global.BriefState.getProfile === "function"
+    ) {
+      var prof = global.BriefState.getProfile();
+      if (prof && prof.currency === "$") return "$";
+    }
+    return "₹";
+  }
+
+  function formatCurrency(amount, currencyOverride) {
+    var cur =
+      currencyOverride === "$" || currencyOverride === "₹"
+        ? currencyOverride
+        : getActiveCurrency();
     var safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+    if (cur === "$") {
+      return "$" + safe.toLocaleString("en-US");
+    }
     return "₹" + safe.toLocaleString("en-IN");
+  }
+
+  function formatINR(amount, currencyOverride) {
+    return formatCurrency(amount, currencyOverride);
   }
 
   var NEGOTIATION_KEYWORDS_RE =
@@ -954,8 +1022,14 @@
       return !i.included;
     });
 
+    var prof =
+      global.BriefState && typeof global.BriefState.getProfile === "function"
+        ? global.BriefState.getProfile()
+        : null;
+    var studioTitle = (prof && prof.studioName) || "BriefReady";
+
     var lines = [
-      "# Project Quote Summary — BriefReady",
+      "# Project Quote Summary — " + studioTitle,
       "Project: " + (draftFields.projectType || "To be confirmed"),
       "Tier Reference: " +
         (tierObj
@@ -1008,6 +1082,10 @@
       lines.push("- Trade-off Note: " + gapInfo.suggestion);
     }
 
+    if (prof && prof.paymentDetails) {
+      lines.push("", "Payment Details: " + prof.paymentDetails);
+    }
+
     lines.push(
       "",
       "---",
@@ -1024,6 +1102,8 @@
     RATE_CARDS: RATE_CARDS,
     DISCOUNT_OPTIONS: DISCOUNT_OPTIONS,
     UNCONFIRMED_BUFFER_RATE: UNCONFIRMED_BUFFER_RATE,
+    getActiveCurrency: getActiveCurrency,
+    formatCurrency: formatCurrency,
     formatINR: formatINR,
     parseDetectedBudget: parseDetectedBudget,
     detectPriceAdjustmentRequest: detectPriceAdjustmentRequest,

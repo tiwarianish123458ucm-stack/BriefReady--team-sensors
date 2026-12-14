@@ -17,7 +17,11 @@
     { label: "24 hours", regex: /\b24\s*hours?\b/i },
     { label: "this Friday", regex: /\bthis\s+friday\b/i },
     { label: "next Friday", regex: /\bnext\s+friday\b/i },
-    { label: "this weekend", regex: /\bthis\s+weekend\b/i }
+    { label: "this weekend", regex: /\bthis\s+weekend\b/i },
+    { label: "within a week", regex: /\b(?:within|in)\s+(?:a|one)\s+week\b/i },
+    { label: "in N days", regex: /\b(?:in|within)\s+\d{1,2}\s+days?\b/i },
+    { label: "kal tak", regex: /\bkal\s+tak\b/i },
+    { label: "parso", regex: /\bparso(?:\s+tak)?\b/i }
   ];
 
   var SCOPE_RISK_MISSING_THRESHOLD = 3;

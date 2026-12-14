@@ -45,6 +45,15 @@
         <div class="top-nav-right">
           <button
             type="button"
+            id="studioSettingsBtn"
+            class="btn-studio-settings"
+            title="Configure studio profile, currency, and default rates"
+          >
+            <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Studio Settings</span>
+          </button>
+          <button
+            type="button"
             id="newBriefBtn"
             class="btn-new-brief"
             title="Start a fresh brief and clear current session"
@@ -177,7 +186,7 @@
           </div>
         </div>
 
-        <!-- Follow-Up Thread & Scope-Creep Diff Log Host (rendered when analyzed) -->
+        <!-- Follow-Up Thread, Deadline Banner & Scope-Creep Diff Log Host (rendered when analyzed) -->
         <div id="threadDiffHost" class="hidden"></div>
 
         <!-- Side-by-Side Results Grid -->
@@ -220,6 +229,157 @@
       </section>
     </div>
 
+    <!-- Read-Only Client Scope & Quote Review Route (#review=...) -->
+    <main
+      id="clientReviewView"
+      class="review-readonly-shell hidden"
+      aria-label="Client Scope and Quote Review"
+    ></main>
+
+    <!-- Studio & Rate Settings Modal -->
+    <div
+      id="studioSettingsModal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="studioSettingsTitle"
+    >
+      <div class="modal-card settings-modal-card">
+        <div class="modal-header settings-modal-header">
+          <div>
+            <h3 id="studioSettingsTitle">Studio &amp; Rate Settings</h3>
+            <p class="settings-modal-sub">
+              Saved locally for Cost Estimate presets, SOW proposals, and Invoices.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="closeStudioSettingsBtn"
+            class="btn-icon"
+            aria-label="Close Studio Settings"
+          >
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+
+        <form id="studioSettingsForm">
+          <div class="modal-body settings-modal-body">
+            <div class="settings-form-stack">
+              <div>
+                <label for="profStudioName" class="field-label">Studio / Freelancer Name</label>
+                <input
+                  id="profStudioName"
+                  type="text"
+                  class="text-input settings-input-full"
+                  placeholder="BriefReady Studio"
+                  maxlength="80"
+                />
+              </div>
+
+              <div class="settings-rate-grid">
+                <div>
+                  <label for="profContactEmail" class="field-label">Contact Email</label>
+                  <input
+                    id="profContactEmail"
+                    type="email"
+                    class="text-input settings-input-full"
+                    placeholder="e.g. hello@studio.in"
+                    maxlength="120"
+                  />
+                </div>
+
+                <div>
+                  <label for="profContactPhone" class="field-label">WhatsApp / Phone</label>
+                  <input
+                    id="profContactPhone"
+                    type="tel"
+                    class="text-input settings-input-full"
+                    placeholder="e.g. +91 98765 43210"
+                    maxlength="40"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label for="profPaymentDetails" class="field-label">UPI ID / Payment Details (for Invoices &amp; SOW)</label>
+                <textarea
+                  id="profPaymentDetails"
+                  class="text-input settings-input-full settings-textarea"
+                  rows="2"
+                  placeholder="e.g. UPI: studio@okicici | Bank transfer within 7 days"
+                  maxlength="240"
+                ></textarea>
+              </div>
+
+              <div>
+                <label for="profCurrency" class="field-label">Default Currency</label>
+                <select id="profCurrency" class="select-input settings-input-full">
+                  <option value="₹">₹ INR (Indian Rupee)</option>
+                  <option value="$">$ USD (US Dollar)</option>
+                </select>
+              </div>
+
+              <div class="settings-rate-grid">
+                <div>
+                  <label for="profPerPageRate" class="field-label">Default Per-Page Rate</label>
+                  <div class="num-box settings-rate-box">
+                    <span id="profPerPageCur" style="margin-right:5px;">₹</span>
+                    <input
+                      id="profPerPageRate"
+                      type="number"
+                      min="0"
+                      step="100"
+                      placeholder="1500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label for="profMaintenanceRate" class="field-label">Monthly Maintenance Rate</label>
+                  <div class="num-box settings-rate-box">
+                    <span id="profMaintCur" style="margin-right:5px;">₹</span>
+                    <input
+                      id="profMaintenanceRate"
+                      type="number"
+                      min="0"
+                      step="100"
+                      placeholder="1500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer settings-modal-footer">
+            <button
+              type="button"
+              id="resetStudioSettingsBtn"
+              class="btn btn-sm"
+            >
+              Reset Defaults
+            </button>
+            <div class="settings-footer-right">
+              <button
+                type="button"
+                id="cancelStudioSettingsBtn"
+                class="btn btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                id="saveStudioSettingsBtn"
+                class="btn btn-primary btn-sm"
+              >
+                Save Settings
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Toast Notification -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
@@ -232,6 +392,7 @@
     <script src="js/estimator.js"></script>
     <script src="js/diff.js"></script>
     <script src="js/pdf.js"></script>
+    <script src="js/reviewLink.js"></script>
     <script src="js/voice.js"></script>
     <script src="js/app.js"></script>
   </body>

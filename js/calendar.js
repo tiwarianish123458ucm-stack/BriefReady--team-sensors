@@ -53,22 +53,6 @@
     );
   }
 
-  function getFridayDate(mode, baseDate) {
-    var ref = baseDate || new Date();
-    var d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
-    var dayOfWeek = d.getDay(); // 0=Sun ... 5=Fri ... 6=Sat
-    var daysUntilFriday = (5 - dayOfWeek + 7) % 7;
-
-    if (mode === "this") {
-      d.setDate(d.getDate() + (daysUntilFriday === 0 ? 0 : daysUntilFriday));
-      return d;
-    }
-
-    var offset = daysUntilFriday === 0 ? 7 : daysUntilFriday + 7;
-    d.setDate(d.getDate() + offset);
-    return d;
-  }
-
   var MONTH_PATTERN =
     "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
 
@@ -257,12 +241,38 @@
     });
   }
 
+  var WEEKDAY_NAMES = [
+    "sunday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday"
+  ];
+
+  function getWeekdayOffsetDate(mode, targetDow, baseDate) {
+    var ref = baseDate || new Date();
+    var d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    var currentDow = d.getDay();
+    var daysUntil = (targetDow - currentDow + 7) % 7;
+
+    if (mode === "this") {
+      d.setDate(d.getDate() + daysUntil);
+      return d;
+    }
+
+    var offset = daysUntil === 0 ? 7 : daysUntil + 7;
+    d.setDate(d.getDate() + offset);
+    return d;
+  }
+
   /**
-   * Extracts explicit dates first, then relative day terms & abbreviations
-   * (`today`, `eod`, `tonight`, `tomorrow`, `tmrw`, `tmr`, `this fri`/`this friday`, `next fri`/`next friday`).
-   * Returns null if no date or relative day exists (never guesses).
+   * Extracts explicit dates first, then relative day/week terms & multilingual abbreviations
+   * (`today`, `eod`, `tonight`, `tomorrow`, `tmrw`, `kal tak`, `parso`, `in 3 days`, `within a week`,
+   * `this Friday`, `next Friday`, etc.). Returns null if no date or relative deadline exists.
    */
-  function extractDeadlineFromText(text) {
+  function extractDeadlineFromText(text, baseDate) {
     if (!text || /^to be confirmed$/i.test(text.trim())) return null;
 
     var explicit = extractExplicitDateMatches(text);
@@ -270,48 +280,104 @@
       return explicit[0];
     }
 
-    var now = new Date();
+    var now = baseDate instanceof Date ? new Date(baseDate.getTime()) : new Date();
 
-    var todayMatch = text.match(/\b(?:today|eod|end\s+of\s+day|tonight)\b/i);
+    function makeRelative(offsetDays, rawPhrase) {
+      var target = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + offsetDays
+      );
+      return {
+        isoDate: toIsoDate(
+          target.getFullYear(),
+          target.getMonth(),
+          target.getDate()
+        ),
+        rawPhrase: String(rawPhrase || "").trim(),
+        isRelative: true
+      };
+    }
+
+    var todayMatch = text.match(/\b(?:today|eod|end\s+of\s+day|tonight|aaj(?:\s+tak)?)\b/i);
     if (todayMatch) {
-      return {
-        isoDate: toIsoDate(now.getFullYear(), now.getMonth(), now.getDate()),
-        rawPhrase: todayMatch[0],
-        isRelative: true
-      };
+      return makeRelative(0, todayMatch[0]);
     }
 
-    var tomorrowMatch = text.match(/\b(?:tomorrow|tmrw|tmr)\b/i);
+    var tomorrowMatch = text.match(
+      /\b(?:tomorrow|tmrw|tmr|kal\s+tak|kal\s+(?:ko|subah|shaam|morning|evening|night))\b|\b(?:by|before|till|until)\s+kal\b|\bkal\b/i
+    );
     if (tomorrowMatch) {
-      var t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-      return {
-        isoDate: toIsoDate(t.getFullYear(), t.getMonth(), t.getDate()),
-        rawPhrase: tomorrowMatch[0],
-        isRelative: true
-      };
+      return makeRelative(1, tomorrowMatch[0]);
     }
 
-    var nextFridayMatch = text.match(/\bnext\s+fri(?:day)?\b/i);
-    if (nextFridayMatch) {
-      var nf = getFridayDate("next", now);
-      return {
-        isoDate: toIsoDate(nf.getFullYear(), nf.getMonth(), nf.getDate()),
-        rawPhrase: nextFridayMatch[0],
-        isRelative: true
-      };
+    var dayAfterMatch = text.match(
+      /\b(?:day\s+after\s+tomorrow|parso(?:\s+tak)?|parson(?:\s+tak)?)\b/i
+    );
+    if (dayAfterMatch) {
+      return makeRelative(2, dayAfterMatch[0]);
     }
 
-    var thisFridayMatch = text.match(/\bthis\s+fri(?:day)?\b/i);
-    if (thisFridayMatch) {
-      var tf = getFridayDate("this", now);
-      return {
-        isoDate: toIsoDate(tf.getFullYear(), tf.getMonth(), tf.getDate()),
-        rawPhrase: thisFridayMatch[0],
-        isRelative: true
-      };
+    var inDaysMatch =
+      text.match(/\b(?:in|within|next|under)\s+(\d{1,2})\s+days?\b/i) ||
+      text.match(/\b(\d{1,2})\s+days?\s*(?:left|remaining|from\s+now|deadline|tak|mein|me)\b/i) ||
+      text.match(/\b(\d{1,2})\s+din(?:\s+(?:mein|me|tak))?\b/i);
+    if (inDaysMatch) {
+      var nDays = parseInt(inDaysMatch[1], 10);
+      if (Number.isFinite(nDays) && nDays >= 0 && nDays <= 90) {
+        return makeRelative(nDays, inDaysMatch[0]);
+      }
+    }
+
+    var thisWeekendMatch = text.match(/\bthis\s+weekend\b/i);
+    if (thisWeekendMatch) {
+      var dowSat = (6 - now.getDay() + 7) % 7;
+      return makeRelative(dowSat, thisWeekendMatch[0]);
+    }
+
+    var weekMatch = text.match(
+      /\b(?:within|in|next|under)\s+(?:(a|one)|(\d{1,2}))\s+weeks?\b|\b(?:ek|1)\s+hafte(?:\s+(?:mein|me|tak))?\b/i
+    );
+    if (weekMatch) {
+      var wCount = weekMatch[2] ? parseInt(weekMatch[2], 10) : 1;
+      if (Number.isFinite(wCount) && wCount >= 1 && wCount <= 12) {
+        return makeRelative(wCount * 7, weekMatch[0]);
+      }
+    }
+
+    var weekdayMatch = text.match(
+      /\b(this|next)\s+(sun(?:day)?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?)\b/i
+    );
+    if (weekdayMatch) {
+      var mode = weekdayMatch[1].toLowerCase();
+      var dayPrefix = weekdayMatch[2].toLowerCase().slice(0, 3);
+      var targetDow = -1;
+      for (var wi = 0; wi < WEEKDAY_NAMES.length; wi += 1) {
+        if (WEEKDAY_NAMES[wi].slice(0, 3) === dayPrefix) {
+          targetDow = wi;
+          break;
+        }
+      }
+      if (targetDow !== -1) {
+        var wd = getWeekdayOffsetDate(mode, targetDow, now);
+        return {
+          isoDate: toIsoDate(wd.getFullYear(), wd.getMonth(), wd.getDate()),
+          rawPhrase: weekdayMatch[0].trim(),
+          isRelative: true
+        };
+      }
     }
 
     return null;
+  }
+
+  function getDaysRemaining(isoDate, referenceDate) {
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+    var parts = isoDate.split("-").map(Number);
+    var target = new Date(parts[0], parts[1] - 1, parts[2]);
+    var refRaw = referenceDate instanceof Date ? referenceDate : new Date();
+    var ref = new Date(refRaw.getFullYear(), refRaw.getMonth(), refRaw.getDate());
+    return Math.round((target.getTime() - ref.getTime()) / 86400000);
   }
 
   function parseConfirmedDeadline(deadlineText) {
@@ -443,6 +509,7 @@
     getTodayIso: getTodayIso,
     extractExplicitDateMatches: extractExplicitDateMatches,
     extractDeadlineFromText: extractDeadlineFromText,
+    getDaysRemaining: getDaysRemaining,
     parseConfirmedDeadline: parseConfirmedDeadline,
     upsertAutoDeadlineEvent: upsertAutoDeadlineEvent,
     formatReadableDate: formatReadableDate,

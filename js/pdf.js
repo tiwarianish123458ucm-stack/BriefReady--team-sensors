@@ -24,9 +24,37 @@
       .trim();
   }
 
-  function formatPdfINR(amount) {
+  function getActiveProfile() {
+    if (
+      global.BriefState &&
+      typeof global.BriefState.getProfile === "function"
+    ) {
+      return global.BriefState.getProfile();
+    }
+    return {
+      studioName: "BriefReady Studio",
+      contactInfo: "",
+      paymentDetails: "",
+      currency: "₹",
+      perPageRate: 1500,
+      maintenanceRate: 1500
+    };
+  }
+
+  function formatPdfCurrency(amount, currencyOverride) {
+    var cur =
+      currencyOverride === "$" || currencyOverride === "₹"
+        ? currencyOverride
+        : getActiveProfile().currency;
     var safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+    if (cur === "$") {
+      return "$" + safe.toLocaleString("en-US");
+    }
     return "INR " + safe.toLocaleString("en-IN");
+  }
+
+  function formatPdfINR(amount) {
+    return formatPdfCurrency(amount);
   }
 
   function formatTodayReadable() {
@@ -334,6 +362,7 @@
       y += 5;
     }
 
+    var profile = getActiveProfile();
     var projectTitle = deriveProjectTitle(state);
     var todayStr = formatTodayReadable();
 
@@ -358,9 +387,20 @@
       5.5
     );
     drawWrappedText(
+      "From: " +
+        profile.studioName +
+        (profile.contactInfo ? "   |   " + profile.contactInfo : ""),
+      marginX,
+      9.6,
+      "normal",
+      45,
+      contentWidth,
+      4.6
+    );
+    drawWrappedText(
       "Date: " + todayStr + "   |   Prepared via BriefReady",
       marginX,
-      9.5,
+      9.2,
       "normal",
       90,
       contentWidth,
@@ -767,7 +807,7 @@
 
     y += 1.5;
     drawWrappedText(
-      "Payment Milestone Split:",
+      "Payment Terms & Milestone Split:",
       marginX,
       10,
       "bold",
@@ -802,6 +842,37 @@
       contentWidth - 3,
       4.4
     );
+    drawWrappedText(
+      "Payable to: " + profile.studioName,
+      marginX + 3,
+      9.3,
+      "bold",
+      30,
+      contentWidth - 3,
+      4.4
+    );
+    if (profile.paymentDetails) {
+      drawWrappedText(
+        "UPI / Payment Details: " + profile.paymentDetails,
+        marginX + 3,
+        9.3,
+        "normal",
+        30,
+        contentWidth - 3,
+        4.4
+      );
+    }
+    if (profile.contactInfo) {
+      drawWrappedText(
+        "Billing Contact: " + profile.contactInfo,
+        marginX + 3,
+        9.1,
+        "normal",
+        60,
+        contentWidth - 3,
+        4.3
+      );
+    }
 
     y += 2.5;
     var calEvents = ((state && state.calendarEvents) || [])
@@ -875,7 +946,7 @@
       doc.setFontSize(8);
       doc.setTextColor(115);
       doc.text(
-        "Statement of Work & Project Proposal  |  Prepared via BriefReady",
+        pdfSafeText("Statement of Work & Project Proposal  |  " + profile.studioName),
         marginX,
         pageHeight - 8.5
       );
@@ -980,6 +1051,7 @@
       }
     }
 
+    var profile = getActiveProfile();
     var projectTitle = deriveProjectTitle(state);
     var invoiceNumber = generateInvoiceNumber();
     var issueDate = formatTodayReadable();
@@ -1010,7 +1082,29 @@
     doc.text("Issue Date: " + pdfSafeText(issueDate), rightX, headerTopY + 6.5, { align: "right" });
     doc.text("Due Date: " + pdfSafeText(dueDate), rightX, headerTopY + 12, { align: "right" });
 
-    y = headerTopY + 17;
+    y = headerTopY + 17.5;
+    drawWrappedText(
+      "From: " + profile.studioName,
+      marginX,
+      9.8,
+      "bold",
+      20,
+      contentWidth,
+      4.5
+    );
+    if (profile.contactInfo) {
+      drawWrappedText(
+        profile.contactInfo,
+        marginX,
+        8.9,
+        "normal",
+        65,
+        contentWidth,
+        4.2
+      );
+    }
+
+    y += 1.5;
     doc.setDrawColor(20);
     doc.setLineWidth(0.6);
     doc.line(marginX, y, pageWidth - marginX, y);
@@ -1332,7 +1426,7 @@
     y += 9;
 
     // Payment Terms box / section
-    ensureSpace(30);
+    ensureSpace(44);
     doc.setDrawColor(190);
     doc.setLineWidth(0.25);
     doc.line(marginX, y, pageWidth - marginX, y);
@@ -1371,7 +1465,39 @@
       contentWidth - 2,
       4.3
     );
-    y += 1.5;
+    y += 1.2;
+    drawWrappedText(
+      "Payable to: " + profile.studioName,
+      marginX,
+      9.2,
+      "bold",
+      25,
+      contentWidth,
+      4.3
+    );
+    if (profile.paymentDetails) {
+      drawWrappedText(
+        "UPI / Payment Details: " + profile.paymentDetails,
+        marginX,
+        9.2,
+        "bold",
+        25,
+        contentWidth,
+        4.3
+      );
+    }
+    if (profile.contactInfo) {
+      drawWrappedText(
+        "Billing Contact: " + profile.contactInfo,
+        marginX,
+        9,
+        "normal",
+        60,
+        contentWidth,
+        4.2
+      );
+    }
+    y += 1.2;
     drawWrappedText(
       "Please reference Invoice No. " + invoiceNumber + " on all payments. Valid only for confirmed scope deliverables listed above.",
       marginX,
@@ -1392,7 +1518,11 @@
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(115);
-      doc.text("Generated via BriefReady", marginX, pageHeight - 8.5);
+      doc.text(
+        pdfSafeText("Invoice from " + profile.studioName + "  |  Generated via BriefReady"),
+        marginX,
+        pageHeight - 8.5
+      );
       doc.text(
         "Page " + p + " of " + totalPages,
         pageWidth - marginX,

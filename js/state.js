@@ -2,6 +2,115 @@
   "use strict";
 
   var STORAGE_KEY = "briefready_state_v1";
+  var PROFILE_STORAGE_KEY = "briefready_profile_v1";
+
+  function createDefaultProfile() {
+    return {
+      studioName: "BriefReady Studio",
+      contactEmail: "",
+      contactPhone: "",
+      contactInfo: "",
+      paymentDetails: "",
+      currency: "₹",
+      perPageRate: 1500,
+      maintenanceRate: 1500
+    };
+  }
+
+  function extractEmailFromText(str) {
+    var m = String(str || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    return m ? m[0].trim() : "";
+  }
+
+  function extractPhoneFromText(str) {
+    var withoutEmail = String(str || "").replace(
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+      " "
+    );
+    var m = withoutEmail.match(/\+?\d[\d\s\-().]{6,}\d/);
+    return m ? m[0].trim() : "";
+  }
+
+  function normalizeProfile(raw) {
+    var def = createDefaultProfile();
+    var src = raw && typeof raw === "object" ? raw : {};
+    var studioName =
+      typeof src.studioName === "string" && src.studioName.trim()
+        ? src.studioName.trim()
+        : def.studioName;
+    var legacyContact =
+      typeof src.contactInfo === "string" ? src.contactInfo.trim() : "";
+    var contactEmail =
+      typeof src.contactEmail === "string" && src.contactEmail.trim()
+        ? src.contactEmail.trim()
+        : extractEmailFromText(legacyContact);
+    var contactPhone =
+      typeof src.contactPhone === "string" && src.contactPhone.trim()
+        ? src.contactPhone.trim()
+        : extractPhoneFromText(legacyContact);
+    var combinedParts = [];
+    if (contactEmail) combinedParts.push(contactEmail);
+    if (contactPhone) combinedParts.push(contactPhone);
+    var contactInfo =
+      combinedParts.length > 0 ? combinedParts.join(" | ") : legacyContact;
+    var paymentDetails =
+      typeof src.paymentDetails === "string" ? src.paymentDetails.trim() : "";
+    var currency = src.currency === "$" ? "$" : "₹";
+    var rawPerPage = Number(src.perPageRate);
+    var perPageRate =
+      Number.isFinite(rawPerPage) && rawPerPage >= 0
+        ? Math.round(rawPerPage)
+        : def.perPageRate;
+    var rawMaint = Number(src.maintenanceRate);
+    var maintenanceRate =
+      Number.isFinite(rawMaint) && rawMaint >= 0
+        ? Math.round(rawMaint)
+        : def.maintenanceRate;
+    return {
+      studioName: studioName,
+      contactEmail: contactEmail,
+      contactPhone: contactPhone,
+      contactInfo: contactInfo,
+      paymentDetails: paymentDetails,
+      currency: currency,
+      perPageRate: perPageRate,
+      maintenanceRate: maintenanceRate
+    };
+  }
+
+  function loadProfile() {
+    try {
+      var saved = global.localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (!saved) return createDefaultProfile();
+      var parsed = JSON.parse(saved);
+      return normalizeProfile(parsed);
+    } catch (err) {
+      return createDefaultProfile();
+    }
+  }
+
+  var studioProfile = loadProfile();
+
+  function saveProfile(nextProfile) {
+    studioProfile = normalizeProfile(nextProfile);
+    try {
+      global.localStorage.setItem(
+        PROFILE_STORAGE_KEY,
+        JSON.stringify(studioProfile)
+      );
+    } catch (err) {
+      console.warn("Failed to save studioProfile to localStorage:", err);
+    }
+    return Object.assign({}, studioProfile);
+  }
+
+  function getProfile() {
+    return Object.assign({}, studioProfile);
+  }
+
+  function resetProfile() {
+    return saveProfile(createDefaultProfile());
+  }
 
   var DRAFT_FIELD_LABELS = {
     projectType: "Project Type",
@@ -53,12 +162,13 @@
   }
 
   function createDefaultPriceList() {
+    var prof = getProfile();
     return {
       designBase: 6000,
-      perPage: 1000,
+      perPage: prof.perPageRate,
       backend: 10000,
       domainHosting: 3000,
-      maintenancePerMonth: 500,
+      maintenancePerMonth: prof.maintenanceRate,
       pages: 3,
       pagesInferred: true,
       maintenanceMonths: 12,
@@ -308,8 +418,15 @@
 
   global.BriefState = {
     STORAGE_KEY: STORAGE_KEY,
+    PROFILE_STORAGE_KEY: PROFILE_STORAGE_KEY,
     DRAFT_FIELD_LABELS: DRAFT_FIELD_LABELS,
     SAMPLE_PRESETS: SAMPLE_PRESETS,
+    createDefaultProfile: createDefaultProfile,
+    normalizeProfile: normalizeProfile,
+    loadProfile: loadProfile,
+    saveProfile: saveProfile,
+    getProfile: getProfile,
+    resetProfile: resetProfile,
     getCurrentMonthKey: getCurrentMonthKey,
     makeId: makeId,
     createEmptyUrgency: createEmptyUrgency,
